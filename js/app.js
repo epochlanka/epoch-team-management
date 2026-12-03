@@ -34,6 +34,7 @@
   const SALE_STATUS = { pending: ["Pending", "amber"], approved: ["Approved", "green"], rejected: ["Rejected", "red"] };
   const PAY_STATUS = { pending: ["Pending", "amber"], paid: ["Paid", "green"] };
   const USER_STATUS = { pending: ["Awaiting approval", "amber"], active: ["Active", "green"], inactive: ["Inactive", "gray"] };
+  const plural = (n, word) => `${n} ${word}${Number(n) === 1 ? "" : "s"}`;
   const statusPill = (map, key) => pill(...(map[key] || [key, "gray"]));
 
   function toast(msg, isError = false) {
@@ -321,6 +322,12 @@
         let col = 0;
         [...tr.children].forEach((td) => {
           if (heads[col] && !td.hasAttribute("data-label")) td.setAttribute("data-label", heads[col]);
+          if (!td.classList.contains("actions") && !td.querySelector(":scope > .v") && td.childNodes.length) {
+            const v = document.createElement("div");
+            v.className = "v";
+            v.append(...td.childNodes);
+            td.append(v);
+          }
           col += td.colSpan || 1;
         });
       });
@@ -377,7 +384,7 @@
       ${kpi("Present today", `${new Set(todayAtt.map((a) => a.staff_id).filter((id) => people[id]?.role === "staff")).size} / ${summary.filter((r) => r.status === "active").length}`, "active staff checked in")}
       ${kpi("Tasks completed", `${tasksDone} / ${tasksTotal}`, tasksTotal ? `${Math.round((tasksDone / tasksTotal) * 100)}% completion` : "No tasks this month")}
       ${kpi("Hours logged", sum("hours_logged").toLocaleString(), `${sum("log_entries")} work log entries`)}
-      ${kpi("Approved sales", money(sum("sales_total")), `${sum("sales_count")} sales`, "green")}
+      ${kpi("Approved sales", money(sum("sales_total")), `${plural(sum("sales_count"), "sale")}`, "green")}
       ${kpi("Sales commission", money(sum("commission")), "paid from the company's share", "amber")}
     </div>`;
 
@@ -400,7 +407,7 @@
     const top = [...summary].filter((r) => Number(r.sales_total) > 0).sort((a, b) => b.sales_total - a.sales_total).slice(0, 5);
     html += `<div class="grid-2">
       ${card("Latest work updates", logs.length ? `<ul class="feed">${logs.map((l) => `<li>${avatar(people[l.staff_id])}<div><b>${esc(people[l.staff_id]?.full_name || "")}</b>${l.task ? ` · <span class="muted">${esc(l.task.title)}</span>` : ""}<div>${esc(l.summary)}</div></div><span class="when">${fmtDate(l.log_date)}${l.hours ? ` · ${l.hours}h` : ""}</span></li>`).join("")}</ul>` : `<div class="empty">No work logged this month.</div>`, `<a class="btn sm" href="#/logs">View all</a>`)}
-      ${card("Top sellers", top.length ? `<ul class="feed">${top.map((r, i) => `<li><b>#${i + 1}</b>${avatar(people[r.staff_id])}<div><b>${esc(r.full_name)}</b><div class="muted">${r.sales_count} sales · ${money(r.commission)} commission</div></div><span class="when"><b>${money(r.sales_total)}</b></span></li>`).join("")}</ul>` : `<div class="empty">No approved sales this month.</div>`)}
+      ${card("Top sellers", top.length ? `<ul class="feed">${top.map((r, i) => `<li><b>#${i + 1}</b>${avatar(people[r.staff_id])}<div><b>${esc(r.full_name)}</b><div class="muted">${plural(r.sales_count, "sale")} · ${money(r.commission)} commission</div></div><span class="when"><b>${money(r.sales_total)}</b></span></li>`).join("")}</ul>` : `<div class="empty">No approved sales this month.</div>`)}
     </div>`;
     el.innerHTML = html;
   }
@@ -418,7 +425,7 @@
     let html = today + anns.map((a) => `<div class="alert info">${a.pinned ? "📌 " : ""}<b>${esc(a.title)}</b> · ${esc(a.body.slice(0, 120))}${a.body.length > 120 ? "…" : ""}<span class="spacer"></span><a class="btn sm" href="#/announcements">Open</a></div>`).join("") + `<div class="kpis">
       ${kpi("Tasks completed", `${s.tasks_done || 0} / ${s.tasks_total || 0}`, `Average progress ${Math.round(s.avg_progress || 0)}%`)}
       ${kpi("Days present", s.days_present || 0, `${Number(s.hours_logged || 0)} hours logged${s.leave_days ? ` · ${s.leave_days} leave days` : ""}`)}
-      ${kpi("Approved sales", money(s.sales_total), `${s.sales_count || 0} sales${s.pending_sales ? ` · ${s.pending_sales} pending` : ""}`, "green")}
+      ${kpi("Approved sales", money(s.sales_total), `${plural(s.sales_count || 0, "sale")}${s.pending_sales ? ` · ${s.pending_sales} pending` : ""}`, "green")}
       ${kpi("Commission earned", money(s.commission), `${me.commission_rate}% of approved sales`, "amber")}
     </div>`;
     const open = tasks.filter((t) => t.status !== "done");
@@ -603,7 +610,7 @@
       <td style="white-space:nowrap">${fmtDate(l.log_date)}</td>
       ${isAdmin() ? `<td>${person(people[l.staff_id])}</td>` : ""}
       <td>${l.task ? esc(l.task.title) : `<span class="muted">General</span>`}</td>
-      <td style="max-width:460px">${esc(l.summary)}</td>
+      <td class="text" style="max-width:460px">${esc(l.summary)}</td>
       <td class="num">${l.hours ?? "—"}</td>
       <td class="actions">${l.staff_id === me.id ? `<button class="btn sm" data-act="edit" data-id="${l.id}">Edit</button>` : isAdmin() ? `<button class="btn sm danger" data-act="del" data-id="${l.id}">Delete</button>` : ""}</td>
     </tr>`);
@@ -671,7 +678,7 @@
 
     el.innerHTML = (isAdmin() ? "" : `<div class="alert info">You earn <b>${Number(me.commission_rate)}% commission</b> on every sale an admin approves. Record each sale here with the client details.</div>`) +
       `<div class="kpis">
-        ${kpi("Approved sales", money(total(approved, "amount")), `${approved.length} sales`, "green")}
+        ${kpi("Approved sales", money(total(approved, "amount")), `${plural(approved.length, "sale")}`, "green")}
         ${kpi(isAdmin() ? "Commission payable" : "My commission", money(total(approved, "commission_amount")), "", "amber")}
         ${kpi("Awaiting approval", sales.filter((s) => s.status === "pending").length, money(total(sales.filter((s) => s.status === "pending"), "amount")))}
       </div>` +
@@ -742,10 +749,10 @@
     const x = (await q(sb.rpc("company_split", { p_period: period })))[0] || { sales_total: 0, sales_count: 0, company_gross: 0, commissions: 0, company_keeps: 0 };
     const total = Number(x.sales_total);
     const companyPct = 100 - partners().reduce((a, p) => a + Number(p.share_percent), 0);
-    const row = (label, pct, amount, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num">${pct}</td><td class="num">${money(amount)}</td></tr>`;
-    const body = `<div class="table-wrap"><table class="split"><thead><tr><th>Who</th><th class="num">Share</th><th class="num">Amount</th></tr></thead><tbody>
-      ${row(`<b>Total approved sales</b> <span class="muted">(${x.sales_count} sales)</span>`, "100%", total, "split-total")}
-      ${partners().map((p) => row(`${person(p, "Partner")}`, Number(p.share_percent) + "%", (total * p.share_percent) / 100)).join("")}
+    const row = (label, pct, amount, cls = "") => `<tr class="${cls}"><td>${label}${pct ? `<span class="pct-m">${pct}</span>` : ""}</td><td class="num pct">${pct}</td><td class="num">${money(amount)}</td></tr>`;
+    const body = `<div class="table-wrap"><table class="split"><thead><tr><th>Who</th><th class="num pct">Share</th><th class="num">Amount</th></tr></thead><tbody>
+      ${row(`<b>Total approved sales</b> <span class="muted">(${plural(x.sales_count, "sale")})</span>`, "100%", total, "split-total")}
+      ${partners().map((p) => row(`<b>${esc(p.full_name || p.email)}</b> <span class="muted">partner</span>`, Number(p.share_percent) + "%", (total * p.share_percent) / 100)).join("")}
       ${row("<b>EPOCH company</b>", companyPct + "%", x.company_gross, "split-company")}
       ${row(`<span class="indent">− Sales assistant commissions</span>`, "", -x.commissions, "split-sub")}
       ${row(`<span class="indent"><b>Company keeps</b></span>`, total ? Math.round((x.company_keeps / total) * 1000) / 10 + "%" : "", x.company_keeps, "split-keeps")}
@@ -783,8 +790,8 @@
       (pending.length ? `<div class="alert"><b>${pending.length}</b> sale${pending.length > 1 ? "s" : ""} for this month ${pending.length > 1 ? "are" : "is"} still pending. Approve ${pending.length > 1 ? "them" : "it"} before calculating payroll so the commission is included.<span class="spacer"></span><a class="btn sm" href="#/sales">Review sales</a></div>` : "") +
       `<div class="kpis">
         ${kpi("Total to pay out", money(tot("net_amount")), `${pays.length} people`)}
-        ${kpi("Paid", money(paid.reduce((a, p) => a + Number(p.net_amount), 0)), `${paid.length} payments`, "green")}
-        ${kpi("Still to pay", money(pays.filter((p) => p.status === "pending").reduce((a, p) => a + Number(p.net_amount), 0)), `${pays.length - paid.length} payments`, "amber")}
+        ${kpi("Paid", money(paid.reduce((a, p) => a + Number(p.net_amount), 0)), `${plural(paid.length, "payment")}`, "green")}
+        ${kpi("Still to pay", money(pays.filter((p) => p.status === "pending").reduce((a, p) => a + Number(p.net_amount), 0)), `${plural(pays.length - paid.length, "payment")}`, "amber")}
       </div>` + split +
       card(`Payroll · ${monthLabel(period)}`, table(
         `<th>Name</th><th>Type</th><th class="num">Sales</th><th class="num">Sales value</th><th class="num">Commission / share</th><th class="num">Bonus</th><th class="num">Deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
@@ -860,7 +867,7 @@
       <td>${statusPill(PAY_STATUS, p.status)}${p.status === "paid" ? `<div class="muted" style="font-size:12px">${fmtDate(p.paid_on)}</div>` : ""}</td>
       <td class="actions"><button class="btn sm" data-act="slip" data-id="${p.id}">Payslip</button></td>
     </tr>`);
-    el.innerHTML = `<div class="kpis">${kpi("Total received", money(paidTotal), `${pays.filter((p) => p.status === "paid").length} payments`, "green")}${kpi("Commission rate", Number(me.commission_rate) + "%")}</div>` +
+    el.innerHTML = `<div class="kpis">${kpi("Total received", money(paidTotal), `${plural(pays.filter((p) => p.status === "paid").length, "payment")}`, "green")}${kpi("Commission rate", Number(me.commission_rate) + "%")}</div>` +
       card("Payment history", table(`<th>Month</th><th class="num">Sales</th><th class="num">Commission</th><th class="num">Bonus</th><th class="num">Deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
         rows, "No payments yet. Payments appear here after an admin runs payroll for the month."));
     bindActions(el, { slip: (id) => printPayslip(pays.find((p) => p.id === id)) });
@@ -884,7 +891,7 @@
       <table><thead><tr><th>Date</th><th>Client</th><th>Product</th><th class="num">Sale amount</th><th class="num">${isShare ? `Your ${Number(p.share_percent)}%` : "Commission"}</th></tr></thead>
       <tbody>${sales.map((s) => `<tr><td>${fmtDate(s.sale_date)}</td><td>${esc(s.client_name)}</td><td>${esc(s.product)}</td><td class="num">${money(s.amount)}</td><td class="num">${money(isShare ? (s.amount * p.share_percent) / 100 : s.commission_amount)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">No approved sales this month.</td></tr>`}</tbody></table>
       <table style="margin-top:20px"><tbody>
-        <tr><td>${isShare ? `Partner share: ${Number(p.share_percent)}% of all company sales (${p.sales_count} sales, total ${money(p.sales_total)})` : `Commission (${p.sales_count} sales, total ${money(p.sales_total)})`}</td><td class="num">${money(earned(p))}</td></tr>
+        <tr><td>${isShare ? `Partner share: ${Number(p.share_percent)}% of all company sales (${plural(p.sales_count, "sale")}, total ${money(p.sales_total)})` : `Commission (${plural(p.sales_count, "sale")}, total ${money(p.sales_total)})`}</td><td class="num">${money(earned(p))}</td></tr>
         <tr><td>Bonus</td><td class="num">${money(p.bonus)}</td></tr>
         <tr><td>Deductions / advances</td><td class="num">−${money(p.deductions)}</td></tr>
         <tr class="net"><td><b>Net pay</b></td><td class="num"><b>${money(p.net_amount)}</b></td></tr>
@@ -974,7 +981,7 @@
       ${isAdmin() ? `<td>${person(people[r.staff_id])}</td>` : ""}
       <td>${fmtTime(r.check_in)}</td><td>${r.check_out ? fmtTime(r.check_out) : r.work_date === todayISO() ? pill("Working", "green") : pill("No check-out", "amber")}</td>
       <td class="num">${fmtHours(hoursBetween(r.check_in, r.check_out))}</td>
-      <td>${esc(r.note || "")}</td>
+      <td class="text">${esc(r.note || "")}</td>
       <td class="actions">${isAdmin() ? `<button class="btn sm" data-act="edit" data-id="${r.id}">Edit</button>` : ""}</td>
     </tr>`);
     const tools = isAdmin() ? `<div class="toolbar"><select data-filter="staff"><option value="">All staff</option>${staffOptions().map(([v, l]) => `<option value="${v}" ${v === f.staff ? "selected" : ""}>${esc(l)}</option>`).join("")}</select><button class="btn" data-act="add">+ Add record</button></div>` : "";
@@ -1026,7 +1033,7 @@
       <td>${LEAVE_TYPE[l.leave_type]}</td>
       <td style="white-space:nowrap">${fmtDate(l.start_date)} – ${fmtDate(l.end_date)}</td>
       <td class="num">${l.days}</td>
-      <td style="max-width:320px">${esc(l.reason || "")}</td>
+      <td class="text" style="max-width:320px">${esc(l.reason || "")}</td>
       <td>${statusPill(LEAVE_STATUS, l.status)}${l.review_note ? `<div class="muted" style="font-size:12px">${esc(l.review_note)}</div>` : ""}</td>
       <td class="actions">${isAdmin()
         ? (l.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${l.id}">Approve</button><button class="btn sm danger" data-act="reject" data-id="${l.id}">Reject</button>` : `<button class="btn sm" data-act="reopen" data-id="${l.id}">Reopen</button>`)

@@ -24,7 +24,8 @@ body {
   font-size: 14px; color: var(--text); background: var(--bg);
   -webkit-font-smoothing: antialiased;
 }
-.hidden { display: none !important; }
+.hidden, [hidden] { display: none !important; }
+html, body { overflow-x: hidden; }
 .muted { color: var(--muted); }
 .spacer { flex: 1; }
 a { color: var(--accent); text-decoration: none; }
@@ -254,6 +255,7 @@ table.split .split-company td { border-top: 2px solid var(--border); }
 table.split .split-sub td { color: var(--red); font-size: 13px; }
 table.split .split-keeps td { font-weight: 700; color: var(--green); background: var(--green-soft); }
 table.split .indent { padding-left: 18px; display: inline-block; }
+.pct-m { display: none; }
 
 /* ---------- Responsive ---------- */
 .mobile-bar, #scrim { display: none; }
@@ -336,6 +338,28 @@ table.split .indent { padding-left: 18px; display: inline-block; }
 
   #toast { bottom: calc(20px + env(safe-area-inset-bottom)); }
   .alert { display: block; }
+  /* Page title already shows in the top bar */
+  .topbar h1 { display: none; }
+  .topbar #page-sub { font-size: 13px; }
+  /* A lone last summary box takes the full row */
+  .kpis > .kpi:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  /* Cell values: stack their parts, right-aligned */
+  td > .v { max-width: 68%; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+  td > .v > div[style] { max-width: none !important; }
+  td:first-child > .v { max-width: 100%; text-align: left; align-items: flex-start; }
+  td > .v .progress { width: 100%; min-width: 150px; }
+  /* Long text: label above, text full width */
+  td.text { display: block; text-align: left; }
+  td.text::before { display: block; margin-bottom: 3px; }
+  td.text > .v { max-width: 100%; text-align: left; align-items: flex-start; }
+  td.text:has(> .v:empty), td:has(> .v:empty) { display: none; }
+  /* Profit split: two columns, % under the name */
+  table.split .pct { display: none; }
+  table.split .pct-m { display: block; font-size: 12px; color: var(--muted); font-weight: 500; }
+  table.split td { padding: 10px 14px; font-size: 13.5px; }
+  table.split td:last-child { white-space: nowrap; }
+  table.split td > .v { max-width: none; display: block; }
+  table.split .indent { padding-left: 10px; }
   .alert .spacer { display: none; }
   .alert .btn { display: flex; width: 100%; margin-top: 10px; }
   table.split { display: table; }
