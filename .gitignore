@@ -1,0 +1,5 @@
+# Local build output and old files
+site/
+_site/
+old-local-version/
+.DS_Store

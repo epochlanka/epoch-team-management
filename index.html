@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1b3d" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="EPOCH Team" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="images/icon-192.png" />
+  <title>EPOCH Team Management</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/png" href="images/favicon.png" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+
+  <!-- ================= AUTH SCREENS ================= -->
+  <div id="auth" class="auth hidden">
+    <div class="auth-side">
+      <div class="auth-brand"><div class="logo"><img src="images/logo-mark.png" alt="EPOCH" /></div><span>EPOCH</span></div>
+      <h1>Team Management</h1>
+      <p>Monthly tasks, work logs, sales commission and payroll for the EPOCH team, all in one place.</p>
+      <ul class="auth-points">
+        <li>Track monthly tasks and progress</li>
+        <li>Record sales and earn 5% commission</li>
+        <li>Transparent monthly payslips</li>
+      </ul>
+    </div>
+    <div class="auth-main">
+      <!-- Login -->
+      <form id="login-form" class="auth-card">
+        <img class="auth-logo" src="images/logo-full.jpg" alt="EPOCH: Empowering possibilities through technology" />
+        <h2>Sign in</h2>
+        <p class="muted">Welcome back. Sign in to your EPOCH account.</p>
+        <label>Email<input type="email" name="email" required autocomplete="email" /></label>
+        <label>Password<input type="password" name="password" required autocomplete="current-password" /></label>
+        <button class="btn primary block" type="submit">Sign in</button>
+        <div class="auth-links">
+          <a href="#" data-auth="forgot">Forgot password?</a>
+          <a href="#" data-auth="signup">New staff? Create account</a>
+        </div>
+      </form>
+
+      <!-- Sign up -->
+      <form id="signup-form" class="auth-card hidden">
+        <h2>Create staff account</h2>
+        <p class="muted">An admin must approve your account before you can use it.</p>
+        <label>Full name<input name="full_name" required /></label>
+        <label>Phone<input name="phone" type="tel" /></label>
+        <label>Email<input type="email" name="email" required autocomplete="email" /></label>
+        <label>Password<input type="password" name="password" required minlength="8" autocomplete="new-password" /></label>
+        <button class="btn primary block" type="submit">Create account</button>
+        <div class="auth-links"><a href="#" data-auth="login">Already have an account? Sign in</a></div>
+      </form>
+
+      <!-- Forgot -->
+      <form id="forgot-form" class="auth-card hidden">
+        <h2>Reset password</h2>
+        <p class="muted">We'll email you a link to set a new password.</p>
+        <label>Email<input type="email" name="email" required /></label>
+        <button class="btn primary block" type="submit">Send reset link</button>
+        <div class="auth-links"><a href="#" data-auth="login">Back to sign in</a></div>
+      </form>
+
+      <!-- Messages (pending approval, disabled, setup) -->
+      <div id="auth-message" class="auth-card hidden">
+        <h2 id="auth-message-title"></h2>
+        <p id="auth-message-text" class="muted"></p>
+        <button class="btn block" id="auth-message-btn">Sign out</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= APP ================= -->
+  <div id="app" class="app hidden">
+    <header class="mobile-bar">
+      <button class="icon-btn" id="menu-btn" aria-label="Open menu">☰</button>
+      <div class="logo"><img src="images/logo-mark.png" alt="EPOCH" /></div>
+      <span id="mobile-title">EPOCH</span>
+      <button class="icon-btn bell" aria-label="Notifications">🔔<span class="bell-count hidden"></span></button>
+    </header>
+    <div id="scrim"></div>
+    <aside class="sidebar">
+      <div class="brand"><div class="logo"><img src="images/logo-mark.png" alt="EPOCH" /></div><div><div class="brand-name">EPOCH</div><div class="brand-sub">Team Management</div></div></div>
+      <nav id="nav"></nav>
+      <div class="me">
+        <div class="avatar" id="me-avatar"></div>
+        <div class="me-text"><div id="me-name"></div><div id="me-role" class="brand-sub"></div></div>
+        <button class="icon-btn" id="logout" title="Sign out">⏻</button>
+      </div>
+    </aside>
+    <main>
+      <header class="topbar">
+        <div>
+          <h1 id="page-title"></h1>
+          <div id="page-sub" class="muted"></div>
+        </div>
+        <div class="topbar-right">
+          <button class="icon-btn bell" aria-label="Notifications">🔔<span class="bell-count hidden"></span></button>
+          <label class="month-picker" id="month-wrap">Month <input type="month" id="month" /></label>
+        </div>
+      </header>
+      <div id="content"></div>
+    </main>
+  </div>
+
+  <!-- ================= MODAL ================= -->
+  <dialog id="modal">
+    <form id="modal-form">
+      <div class="modal-head"><h2 id="modal-title"></h2><button type="button" class="icon-btn" data-close>✕</button></div>
+      <div id="modal-body" class="modal-body"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn danger" id="modal-danger" hidden></button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="modal-submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="notif-panel" class="notif-panel hidden">
+    <div class="notif-head"><b>Notifications</b><button class="btn sm" id="notif-readall">Mark all read</button></div>
+    <ul id="notif-list"></ul>
+  </div>
+
+  <div id="print-area"></div>
+  <div id="toast"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/config.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1280 @@
+/* =====================================================================
+   EPOCH Team Management Tool — front-end (Supabase + vanilla JS)
+   ===================================================================== */
+(() => {
+  "use strict";
+
+  const CFG = window.EPOCH_CONFIG || {};
+
+  // ------------------------------------------------------------------
+  // Helpers
+  // ------------------------------------------------------------------
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const money = (n) => `${CFG.currency || "LKR"} ${Number(n || 0).toLocaleString("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const todayISO = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+  const monthStart = (iso) => iso.slice(0, 7) + "-01";
+  const nextMonth = (p) => { const [y, m] = p.split("-").map(Number); return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10); };
+  const monthLabel = (p) => new Date(p + "T00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+  const fmtDate = (d) => d ? new Date(d.length > 10 ? d : d + "T00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "—";
+  const fmtDateTime = (d) => d ? new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
+  const COLORS = ["#2f5bea", "#12a150", "#c27803", "#9b3fd1", "#d6336c", "#0b8fa8", "#5c7cfa", "#e8590c"];
+  const colorFor = (id = "") => COLORS[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
+  const initials = (n) => (n || "?").trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+  const avatar = (p) => `<span class="avatar" style="background:${colorFor(p?.id)}">${esc(initials(p?.full_name || p?.email))}</span>`;
+  const person = (p, sub) => p
+    ? `<div class="person">${avatar(p)}<div><div>${esc(p.full_name || p.email)}</div>${sub !== undefined ? `<div class="sub">${esc(sub)}</div>` : ""}</div></div>`
+    : `<span class="muted">Unassigned</span>`;
+  const pill = (text, color) => `<span class="pill ${color}">${esc(text)}</span>`;
+  const progressBar = (n) => `<div class="progress"><div class="track"><div class="fill ${n >= 100 ? "done" : ""}" style="width:${Math.min(100, n || 0)}%"></div></div><span>${Math.round(n || 0)}%</span></div>`;
+
+  const TASK_STATUS = { todo: ["To do", "gray"], in_progress: ["In progress", "blue"], review: ["In review", "amber"], done: ["Done", "green"] };
+  const PRIORITY = { high: ["High", "red"], medium: ["Medium", "amber"], low: ["Low", "gray"] };
+  const SALE_STATUS = { pending: ["Pending", "amber"], approved: ["Approved", "green"], rejected: ["Rejected", "red"] };
+  const PAY_STATUS = { pending: ["Pending", "amber"], paid: ["Paid", "green"] };
+  const USER_STATUS = { pending: ["Awaiting approval", "amber"], active: ["Active", "green"], inactive: ["Inactive", "gray"] };
+  const statusPill = (map, key) => pill(...(map[key] || [key, "gray"]));
+
+  function toast(msg, isError = false) {
+    const t = $("#toast");
+    t.textContent = msg;
+    t.className = "show" + (isError ? " error" : "");
+    clearTimeout(toast.t);
+    toast.t = setTimeout(() => (t.className = ""), isError ? 5000 : 2600);
+  }
+
+  // Run a Supabase query; show + throw on error.
+  async function q(promise) {
+    const { data, error } = await promise;
+    if (error) { toast(error.message, true); throw error; }
+    return data;
+  }
+
+  // ------------------------------------------------------------------
+  // Setup check
+  // ------------------------------------------------------------------
+  if (!window.supabase || !CFG.supabaseUrl || CFG.supabaseUrl.startsWith("YOUR_")) {
+    $("#auth").classList.remove("hidden");
+    $$(".auth-card").forEach((c) => c.classList.add("hidden"));
+    $("#auth-message").classList.remove("hidden");
+    $("#auth-message-title").textContent = "Setup needed";
+    $("#auth-message-text").innerHTML = !window.supabase
+      ? "Could not load the Supabase library. Check your internet connection."
+      : "Open <b>js/config.js</b> and enter your Supabase Project URL and publishable key. See README.md.";
+    $("#auth-message-btn").classList.add("hidden");
+    return;
+  }
+
+  const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey);
+  let me = null;            // my profile
+  let people = {};          // id -> profile (admins see all, staff see themselves)
+  let period = monthStart(todayISO());
+  let recovering = false;
+
+  const isAdmin = () => me?.role === "admin";
+  const activePeople = () => Object.values(people).filter((p) => p.status === "active").sort((a, b) => (a.full_name || "").localeCompare(b.full_name || ""));
+  const staffOptions = () => activePeople().map((p) => [p.id, `${p.full_name || p.email}${p.role === "admin" ? " (admin)" : ""}`]);
+
+  // ------------------------------------------------------------------
+  // Modal form
+  // ------------------------------------------------------------------
+  const modal = $("#modal");
+  let modalCfg = null;
+
+  function openForm(cfg) {
+    modalCfg = cfg;
+    $("#modal-title").textContent = cfg.title;
+    $("#modal-submit").textContent = cfg.submit || "Save";
+    $("#modal-submit").disabled = false;
+    $("#modal-body").innerHTML = cfg.fields.map(fieldHTML).join("");
+    const dangerBtn = $("#modal-danger");
+    dangerBtn.hidden = !cfg.danger;
+    if (cfg.danger) dangerBtn.textContent = cfg.danger.label;
+    modal.showModal();
+    if (cfg.onInput) cfg.onInput($("#modal-form"));
+    $("#modal-body").querySelector("input:not([type=hidden]), select, textarea")?.focus();
+  }
+
+  function fieldHTML(f) {
+    if (f.type === "note") return `<div class="note" ${f.id ? `id="${f.id}"` : ""}>${f.html}</div>`;
+    const v = f.value ?? "";
+    const attrs = `name="${f.name}" ${f.required ? "required" : ""} ${f.min !== undefined ? `min="${f.min}"` : ""} ${f.max !== undefined ? `max="${f.max}"` : ""} ${f.step ? `step="${f.step}"` : ""} ${f.placeholder ? `placeholder="${esc(f.placeholder)}"` : ""}`;
+    let input;
+    if (f.type === "select") {
+      input = `<select ${attrs}>${f.blank !== undefined ? `<option value="">${esc(f.blank)}</option>` : ""}${f.options.map(([val, lab]) => `<option value="${esc(val)}" ${String(val) === String(v) ? "selected" : ""}>${esc(lab)}</option>`).join("")}</select>`;
+    } else if (f.type === "textarea") {
+      input = `<textarea ${attrs}>${esc(v)}</textarea>`;
+    } else {
+      input = `<input type="${f.type || "text"}" ${attrs} value="${esc(v)}" />`;
+    }
+    return `<label class="${f.full ? "full" : ""}">${esc(f.label)}${input}</label>`;
+  }
+
+  function readForm(form) {
+    const out = {};
+    for (const el of form.elements) {
+      if (!el.name) continue;
+      if (el.type === "file") { out[el.name] = el.files[0] || null; continue; }
+      let v = el.type === "password" ? el.value : el.value.trim();
+      if (v === "") v = null;
+      else if (el.type === "number") v = Number(v);
+      else if (el.type === "month") v = v + "-01";
+      out[el.name] = v;
+    }
+    return out;
+  }
+
+  $$("[data-close]").forEach((b) => b.addEventListener("click", () => modal.close()));
+  $("#modal-form").addEventListener("input", (e) => modalCfg?.onInput?.(e.currentTarget));
+  $("#modal-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("#modal-submit");
+    btn.disabled = true;
+    try {
+      await modalCfg.onSubmit(readForm(e.target));
+      modal.close();
+    } catch (err) {
+      console.error(err);
+    } finally { btn.disabled = false; }
+  });
+  $("#modal-danger").addEventListener("click", async () => {
+    if (!modalCfg?.danger) return;
+    if (!confirm(modalCfg.danger.confirm || "Are you sure?")) return;
+    try { await modalCfg.danger.onClick(); modal.close(); } catch (err) { console.error(err); }
+  });
+
+  // ------------------------------------------------------------------
+  // Auth
+  // ------------------------------------------------------------------
+  const redirectURL = () => location.protocol.startsWith("http") ? location.origin + location.pathname : undefined;
+
+  function showAuth(which, title, text) {
+    $("#app").classList.add("hidden");
+    $("#auth").classList.remove("hidden");
+    $$(".auth-card").forEach((c) => c.classList.add("hidden"));
+    if (which === "message") {
+      $("#auth-message-title").textContent = title;
+      $("#auth-message-text").textContent = text;
+      $("#auth-message").classList.remove("hidden");
+    } else {
+      $(`#${which}-form`).classList.remove("hidden");
+    }
+  }
+
+  $$("[data-auth]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); showAuth(a.dataset.auth); }));
+  $("#auth-message-btn").addEventListener("click", () => sb.auth.signOut());
+  $("#logout").addEventListener("click", () => sb.auth.signOut());
+
+  async function withBusy(form, fn) {
+    const btn = form.querySelector("button[type=submit]");
+    btn.disabled = true;
+    try { await fn(Object.fromEntries(new FormData(form))); } finally { btn.disabled = false; }
+  }
+
+  $("#login-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    withBusy(e.target, async ({ email, password }) => {
+      const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
+      if (error) toast(error.message === "Invalid login credentials" ? "Incorrect email or password" : error.message, true);
+    });
+  });
+
+  $("#signup-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    withBusy(e.target, async ({ full_name, phone, email, password }) => {
+      const { data, error } = await sb.auth.signUp({
+        email: email.trim(), password,
+        options: { data: { full_name: full_name.trim(), phone: phone.trim() }, emailRedirectTo: redirectURL() },
+      });
+      if (error) return toast(error.message, true);
+      e.target.reset();
+      if (!data.session) showAuth("message", "Check your email", "We sent you a confirmation link. After confirming, an EPOCH admin needs to approve your account before you can sign in.");
+    });
+  });
+
+  $("#forgot-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    withBusy(e.target, async ({ email }) => {
+      const { error } = await sb.auth.resetPasswordForEmail(email.trim(), { redirectTo: redirectURL() });
+      if (error) return toast(error.message, true);
+      showAuth("message", "Check your email", "If an account exists for that address, a password reset link is on its way.");
+    });
+  });
+
+  sb.auth.onAuthStateChange((event, session) => {
+    // Defer: Supabase recommends not awaiting other calls inside this callback.
+    setTimeout(() => {
+      if (event === "PASSWORD_RECOVERY") recovering = true;
+      if (event === "SIGNED_OUT" || !session) { me = null; people = {}; showAuth("login"); return; }
+      if (["INITIAL_SESSION", "SIGNED_IN", "PASSWORD_RECOVERY"].includes(event) && me?.id !== session.user.id) boot(session);
+    }, 0);
+  });
+
+  async function boot(session) {
+    const { data: profile, error } = await sb.from("profiles").select("*").eq("id", session.user.id).maybeSingle();
+    if (error || !profile) return showAuth("message", "Account not found", error?.message || "Your profile could not be loaded. Contact an EPOCH admin.");
+    if (profile.status === "pending") return showAuth("message", "Waiting for approval", `Hi ${profile.full_name || ""}! Your account has been created. An EPOCH admin needs to approve it before you can start.`);
+    if (profile.status === "inactive") return showAuth("message", "Account disabled", "Your account is not active. Please contact an EPOCH admin.");
+    me = profile;
+    await loadPeople();
+    renderShell();
+    route();
+    loadNotifications();
+    if (recovering) { recovering = false; changePassword(true); }
+  }
+
+  async function loadPeople() {
+    const rows = await q(sb.from("profiles").select("*").order("full_name"));
+    people = Object.fromEntries(rows.map((p) => [p.id, p]));
+    if (people[me.id]) me = people[me.id];
+  }
+
+  // ------------------------------------------------------------------
+  // Shell & routing
+  // ------------------------------------------------------------------
+  const NAV = {
+    admin: [
+      ["Overview"], ["dashboard", "Dashboard", "▦"], ["announcements", "Announcements", "✱"], ["staff", "Staff", "◉"],
+      ["Work"], ["tasks", "Monthly Tasks", "✓"], ["logs", "Work Logs", "✎"], ["attendance", "Attendance", "◷"], ["leave", "Leave", "☂"],
+      ["Money"], ["sales", "Sales & Commission", "◆"], ["payroll", "Payroll", "₨"],
+      ["System"], ["documents", "Documents", "▤"], ["activity", "Activity Log", "↺"], ["profile", "My Profile", "☺"],
+    ],
+    staff: [
+      ["dashboard", "My Dashboard", "▦"], ["announcements", "Announcements", "✱"], ["attendance", "Attendance", "◷"],
+      ["tasks", "My Tasks", "✓"], ["logs", "Work Log", "✎"], ["leave", "Leave", "☂"],
+      ["sales", "My Sales", "◆"], ["payments", "My Payments", "₨"], ["documents", "My Documents", "▤"], ["profile", "My Profile", "☺"],
+    ],
+  };
+  const TITLES = {
+    dashboard: ["Dashboard", "Team progress for the selected month"],
+    staff: ["Staff", "Approve new hires and manage roles and commission rates"],
+    tasks: ["Monthly Tasks", "Tasks assigned for the selected month"],
+    logs: ["Work Logs", "Daily updates of what everyone is working on"],
+    sales: ["Sales & Commission", "Sales recorded by staff. Approved sales earn commission"],
+    payroll: ["Payroll", "Partner shares and sales commission"],
+    payments: ["My Payments", "Your monthly payslips"],
+    activity: ["Activity Log", "Who changed what, and when"],
+    profile: ["My Profile", "Your details and password"],
+    announcements: ["Announcements", "News and notices for the whole team"],
+    attendance: ["Attendance", "Daily check-in and check-out"],
+    leave: ["Leave", "Leave requests and approvals"],
+    documents: ["Documents", "Contracts, ID copies and other staff files"],
+  };
+  const MONTH_VIEWS = ["dashboard", "tasks", "logs", "sales", "payroll", "attendance"];
+
+  function renderShell() {
+    $("#auth").classList.add("hidden");
+    $("#app").classList.remove("hidden");
+    $("#me-avatar").outerHTML = `<span id="me-avatar">${avatar(me)}</span>`;
+    $("#me-name").textContent = me.full_name || me.email;
+    $("#me-role").textContent = isAdmin() ? "Administrator" : me.position;
+    $("#nav").innerHTML = NAV[me.role].map(([id, label, ico]) => label === undefined
+      ? `<div class="nav-section">${id}</div>`
+      : `<a class="nav-link" href="#/${id}" data-view="${id}"><span class="ico">${ico}</span>${label}<span class="badge hidden" data-badge="${id}"></span></a>`).join("");
+    $("#month").value = period.slice(0, 7);
+    refreshBadges();
+  }
+
+  async function refreshBadges() {
+    if (!isAdmin()) return;
+    const pendingStaff = Object.values(people).filter((p) => p.status === "pending").length;
+    const { count } = await sb.from("sales").select("id", { count: "exact", head: true }).eq("status", "pending");
+    const set = (id, n) => { const b = $(`[data-badge="${id}"]`); if (b) { b.textContent = n; b.classList.toggle("hidden", !n); } };
+    set("staff", pendingStaff);
+    set("sales", count || 0);
+    const lv = await sb.from("leave_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
+    set("leave", lv.count || 0);
+  }
+
+  $("#month").addEventListener("change", (e) => { if (e.target.value) { period = e.target.value + "-01"; route(); } });
+  window.addEventListener("hashchange", () => me && route());
+
+  async function route() {
+    const allowed = NAV[me.role].filter((n) => n.length > 1).map((n) => n[0]);
+    let view = location.hash.replace("#/", "") || "dashboard";
+    if (!allowed.includes(view)) view = "dashboard";
+    $$(".nav-link").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
+    const [title, sub] = TITLES[view];
+    $("#page-title").textContent = view === "dashboard" && !isAdmin() ? `Welcome, ${(me.full_name || "").split(" ")[0] || "there"}` : title;
+    $("#page-sub").textContent = MONTH_VIEWS.includes(view) ? `${sub} · ${monthLabel(period)}` : sub;
+    $("#month-wrap").classList.toggle("hidden", !MONTH_VIEWS.includes(view));
+    const content = $("#content");
+    content.innerHTML = `<div class="loading">Loading…</div>`;
+    document.body.classList.remove("nav-open");
+    $("#mobile-title").textContent = $("#page-title").textContent;
+    try {
+      await VIEWS[view](content);
+      labelTables(content);
+    } catch (err) {
+      console.error(err);
+      content.innerHTML = `<div class="card"><div class="empty">Something went wrong loading this page.<br><small>${esc(err.message || err)}</small></div></div>`;
+    }
+  }
+  const reload = () => { refreshBadges(); return route(); };
+
+  // On phones tables show as cards: copy each column heading onto its cells.
+  function labelTables(root) {
+    $$("table", root).forEach((t) => {
+      const heads = $$("thead th", t).map((th) => th.textContent.trim());
+      $$("tbody tr, tfoot tr", t).forEach((tr) => {
+        let col = 0;
+        [...tr.children].forEach((td) => {
+          if (heads[col] && !td.hasAttribute("data-label")) td.setAttribute("data-label", heads[col]);
+          col += td.colSpan || 1;
+        });
+      });
+    });
+  }
+
+  // Mobile menu
+  $("#menu-btn").addEventListener("click", () => document.body.classList.add("nav-open"));
+  $("#scrim").addEventListener("click", () => document.body.classList.remove("nav-open"));
+
+  const kpi = (label, value, hint = "", cls = "") => `<div class="kpi ${cls}"><div class="label">${label}</div><div class="value">${value}</div>${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
+  const card = (title, body, actions = "") => `<div class="card"><div class="card-head"><h2>${title}</h2><span class="spacer"></span>${actions}</div>${body}</div>`;
+  const table = (head, rows, empty, foot = "") => rows.length
+    ? `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody>${foot}</table></div>`
+    : `<div class="empty">${empty}</div>`;
+  const range = () => [period, nextMonth(period)];
+
+  // Event delegation for buttons rendered inside a view: data-act="name" data-id="..."
+  function bindActions(root, handlers) {
+    root.onclick = (e) => {
+      const b = e.target.closest("[data-act]");
+      if (b && handlers[b.dataset.act]) { e.preventDefault(); handlers[b.dataset.act](b.dataset.id, b); }
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Views
+  // ------------------------------------------------------------------
+  const VIEWS = {};
+
+  // ---------- Dashboard ----------
+  VIEWS.dashboard = async (el) => isAdmin() ? adminDashboard(el) : staffDashboard(el);
+
+  async function adminDashboard(el) {
+    const [from, to] = range();
+    const [summary, pending, logs, todayAtt, pendingLeave, anns] = await Promise.all([
+      q(sb.rpc("monthly_summary", { p_period: period })),
+      q(sb.from("sales").select("id").eq("status", "pending")),
+      q(sb.from("work_logs").select("*, task:tasks(title)").gte("log_date", from).lt("log_date", to).order("log_date", { ascending: false }).order("created_at", { ascending: false }).limit(8)),
+      q(sb.from("attendance").select("staff_id").eq("work_date", todayISO())),
+      q(sb.from("leave_requests").select("id").eq("status", "pending")),
+      q(sb.from("announcements").select("*").eq("pinned", true).order("created_at", { ascending: false }).limit(2)),
+    ]);
+    const sum = (k) => summary.reduce((a, r) => a + Number(r[k] || 0), 0);
+    const tasksTotal = sum("tasks_total"), tasksDone = sum("tasks_done");
+    const pendingStaff = Object.values(people).filter((p) => p.status === "pending");
+
+    let html = "";
+    if (pendingStaff.length) html += `<div class="alert"><b>${pendingStaff.length}</b> new staff account${pendingStaff.length > 1 ? "s are" : " is"} waiting for approval.<span class="spacer"></span><a class="btn sm" href="#/staff">Review</a></div>`;
+    if (pendingLeave.length) html += `<div class="alert"><b>${pendingLeave.length}</b> leave request${pendingLeave.length > 1 ? "s are" : " is"} waiting for a decision.<span class="spacer"></span><a class="btn sm" href="#/leave">Review</a></div>`;
+    if (pending.length) html += `<div class="alert"><b>${pending.length}</b> sale${pending.length > 1 ? "s are" : " is"} waiting for approval. Commission is paid only on approved sales.<span class="spacer"></span><a class="btn sm" href="#/sales">Review</a></div>`;
+
+    html += `<div class="kpis">
+      ${kpi("Present today", `${new Set(todayAtt.map((a) => a.staff_id).filter((id) => people[id]?.role === "staff")).size} / ${summary.filter((r) => r.status === "active").length}`, "active staff checked in")}
+      ${kpi("Tasks completed", `${tasksDone} / ${tasksTotal}`, tasksTotal ? `${Math.round((tasksDone / tasksTotal) * 100)}% completion` : "No tasks this month")}
+      ${kpi("Hours logged", sum("hours_logged").toLocaleString(), `${sum("log_entries")} work log entries`)}
+      ${kpi("Approved sales", money(sum("sales_total")), `${sum("sales_count")} sales`, "green")}
+      ${kpi("Sales commission", money(sum("commission")), "paid from the company's share", "amber")}
+    </div>`;
+
+    const rows = summary.map((r) => `<tr>
+      <td>${person(people[r.staff_id] || { id: r.staff_id, full_name: r.full_name }, r.job_title)}</td>
+      <td class="num">${r.tasks_done} / ${r.tasks_total}</td>
+      <td>${progressBar(r.avg_progress)}</td>
+      <td class="num">${r.days_present}${r.leave_days ? ` <span class="pill blue">${r.leave_days}d leave</span>` : ""}</td>
+      <td class="num">${Number(r.hours_logged)}</td>
+      <td class="num">${r.sales_count}${r.pending_sales ? ` <span class="pill amber">+${r.pending_sales} pending</span>` : ""}</td>
+      <td class="num">${money(r.sales_total)}</td>
+      <td class="num"><b>${money(r.commission)}</b></td>
+    </tr>`);
+    html += anns.map((a) => `<div class="alert info">📌 <b>${esc(a.title)}</b> · ${esc(a.body.slice(0, 120))}${a.body.length > 120 ? "…" : ""}<span class="spacer"></span><a class="btn sm" href="#/announcements">Open</a></div>`).join("");
+    html += await splitCard();
+    html += card("Staff progress", table(
+      `<th>Staff member</th><th class="num">Tasks done</th><th>Avg. progress</th><th class="num">Days present</th><th class="num">Hours logged</th><th class="num">Sales</th><th class="num">Sales value</th><th class="num">Commission</th>`,
+      rows, "No active staff yet. New hires sign up on the login page, and you approve them under Staff."));
+
+    const top = [...summary].filter((r) => Number(r.sales_total) > 0).sort((a, b) => b.sales_total - a.sales_total).slice(0, 5);
+    html += `<div class="grid-2">
+      ${card("Latest work updates", logs.length ? `<ul class="feed">${logs.map((l) => `<li>${avatar(people[l.staff_id])}<div><b>${esc(people[l.staff_id]?.full_name || "")}</b>${l.task ? ` · <span class="muted">${esc(l.task.title)}</span>` : ""}<div>${esc(l.summary)}</div></div><span class="when">${fmtDate(l.log_date)}${l.hours ? ` · ${l.hours}h` : ""}</span></li>`).join("")}</ul>` : `<div class="empty">No work logged this month.</div>`, `<a class="btn sm" href="#/logs">View all</a>`)}
+      ${card("Top sellers", top.length ? `<ul class="feed">${top.map((r, i) => `<li><b>#${i + 1}</b>${avatar(people[r.staff_id])}<div><b>${esc(r.full_name)}</b><div class="muted">${r.sales_count} sales · ${money(r.commission)} commission</div></div><span class="when"><b>${money(r.sales_total)}</b></span></li>`).join("")}</ul>` : `<div class="empty">No approved sales this month.</div>`)}
+    </div>`;
+    el.innerHTML = html;
+  }
+
+  async function staffDashboard(el) {
+    const [from, to] = range();
+    const [summary, tasks, pays, today, anns] = await Promise.all([
+      q(sb.rpc("monthly_summary", { p_period: period })),
+      q(sb.from("tasks").select("*").eq("assigned_to", me.id).eq("period", period).order("due_date", { nullsFirst: false })),
+      q(sb.from("payments").select("*").eq("staff_id", me.id).order("period", { ascending: false }).limit(1)),
+      todayCard(),
+      q(sb.from("announcements").select("*").order("pinned", { ascending: false }).order("created_at", { ascending: false }).limit(2)),
+    ]);
+    const s = summary.find((r) => r.staff_id === me.id) || {};
+    let html = today + anns.map((a) => `<div class="alert info">${a.pinned ? "📌 " : ""}<b>${esc(a.title)}</b> · ${esc(a.body.slice(0, 120))}${a.body.length > 120 ? "…" : ""}<span class="spacer"></span><a class="btn sm" href="#/announcements">Open</a></div>`).join("") + `<div class="kpis">
+      ${kpi("Tasks completed", `${s.tasks_done || 0} / ${s.tasks_total || 0}`, `Average progress ${Math.round(s.avg_progress || 0)}%`)}
+      ${kpi("Days present", s.days_present || 0, `${Number(s.hours_logged || 0)} hours logged${s.leave_days ? ` · ${s.leave_days} leave days` : ""}`)}
+      ${kpi("Approved sales", money(s.sales_total), `${s.sales_count || 0} sales${s.pending_sales ? ` · ${s.pending_sales} pending` : ""}`, "green")}
+      ${kpi("Commission earned", money(s.commission), `${me.commission_rate}% of approved sales`, "amber")}
+    </div>`;
+    const open = tasks.filter((t) => t.status !== "done");
+    html += `<div class="grid-2">
+      ${card("My tasks this month", table(`<th>Task</th><th>Due</th><th>Progress</th>`,
+        open.map((t) => `<tr><td><b>${esc(t.title)}</b> ${statusPill(PRIORITY, t.priority)}</td><td>${fmtDate(t.due_date)}</td><td>${progressBar(t.progress)}</td></tr>`),
+        tasks.length ? "All tasks for this month are done. Great work!" : "No tasks assigned for this month."), `<a class="btn sm" href="#/tasks">Open tasks</a>`)}
+      ${card("Quick actions", `<div class="card-body toolbar">
+        <a class="btn primary" href="#/logs" data-act="log">+ Log today's work</a>
+        <a class="btn" href="#/sales">+ Record a sale</a>
+        <a class="btn" href="#/leave">Request leave</a>
+        <a class="btn" href="#/payments">View payslips</a>
+      </div>${pays[0] ? `<div class="card-body" style="border-top:1px solid var(--border)"><div class="muted">Latest payment · ${monthLabel(pays[0].period)}</div><div style="font-size:22px;font-weight:700;margin:6px 0">${money(pays[0].net_amount)}</div>${statusPill(PAY_STATUS, pays[0].status)}</div>` : ""}`)}
+    </div>`;
+    el.innerHTML = html;
+    startClock(el);
+    bindActions(el, { ...attendanceActions, log: () => { location.hash = "#/logs"; setTimeout(() => logForm(), 300); } });
+  }
+
+  // ---------- Staff (admin) ----------
+  VIEWS.staff = async (el) => {
+    await loadPeople();
+    const filter = VIEWS.staff.filter || "";
+    const list = Object.values(people)
+      .filter((p) => !filter || p.status === filter)
+      .sort((a, b) => (a.status === "pending" ? -1 : 0) - (b.status === "pending" ? -1 : 0) || (a.full_name || "").localeCompare(b.full_name || ""));
+    const rows = list.map((p) => `<tr>
+      <td>${person(p, p.email)}</td>
+      <td>${esc(p.position)}</td>
+      <td>${p.role === "admin" ? pill("Admin", "blue") : pill("Staff", "gray")}</td>
+      <td>${statusPill(USER_STATUS, p.status)}</td>
+      <td class="num">${p.role === "admin" ? `${Number(p.share_percent)}% share` : Number(p.commission_rate) + "% comm."}</td>
+      <td>${esc(p.phone || "—")}</td>
+      <td>${fmtDate(p.joined_on)}</td>
+      <td class="actions">${p.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${p.id}">Approve</button>` : ""}${p.role === "staff" && p.status !== "pending" ? `<button class="btn sm" data-act="report" data-id="${p.id}">Report</button>` : ""}<button class="btn sm" data-act="edit" data-id="${p.id}">Edit</button></td>
+    </tr>`);
+    el.innerHTML = `<div class="toolbar" style="margin-bottom:12px"><label class="month-picker">Report month <input type="month" id="report-month" value="${period.slice(0, 7)}" /></label></div><div class="alert info">New hires create their own account with <b>“New staff? Create account”</b> on the sign-in page. They appear here as <b>Awaiting approval</b>. Approve them to give access. <b>Report</b> prints a person's full monthly report for the month you pick: tasks, sales, attendance, leave and work log.</div>` +
+      card(`Team members (${list.length})`, table(
+        `<th>Name</th><th>Position</th><th>Role</th><th>Status</th><th class="num">Commission / share</th><th>Phone</th><th>Joined</th><th></th>`,
+        rows, "No one matches this filter."),
+        `<select id="staff-filter" style="width:auto">${[["", "All statuses"], ["pending", "Awaiting approval"], ["active", "Active"], ["inactive", "Inactive"]].map(([v, l]) => `<option value="${v}" ${v === filter ? "selected" : ""}>${l}</option>`).join("")}</select>`);
+    $("#staff-filter").onchange = (e) => { VIEWS.staff.filter = e.target.value; route(); };
+    $("#report-month").onchange = (e) => { if (e.target.value) period = e.target.value + "-01"; $("#month").value = period.slice(0, 7); };
+    bindActions(el, {
+      approve: async (id) => {
+        await q(sb.from("profiles").update({ status: "active", joined_on: todayISO() }).eq("id", id));
+        toast(`${people[id].full_name || "Staff member"} approved`); reload();
+      },
+      edit: (id) => editPerson(people[id]),
+      report: (id) => printStaffReport(id),
+    });
+  };
+
+  function editPerson(p) {
+    const self = p.id === me.id;
+    const fields = [
+      { name: "full_name", label: "Full name", value: p.full_name, required: true },
+      { name: "phone", label: "Phone", value: p.phone },
+      { name: "position", label: "Position", value: p.position, required: true, placeholder: "e.g. Sales Assistant" },
+      p.role === "admin"
+        ? { name: "share_percent", label: "Partner share (%) of all sales", type: "number", value: p.share_percent, min: 0, max: 100, step: "0.01", required: true }
+        : { name: "commission_rate", label: "Commission rate (%) on own sales", type: "number", value: p.commission_rate, min: 0, max: 100, step: "0.01", required: true },
+    ];
+    if (!self) fields.push(
+      { name: "role", label: "Role", type: "select", value: p.role, options: [["staff", "Staff"], ["admin", "Admin"]] },
+      { name: "status", label: "Status", type: "select", value: p.status, options: [["pending", "Awaiting approval"], ["active", "Active"], ["inactive", "Inactive (no access)"]] },
+    );
+    fields.push(
+      { name: "joined_on", label: "Joined on", type: "date", value: p.joined_on },
+      { name: "bank_name", label: "Bank & branch", value: p.bank_name },
+      { name: "bank_account", label: "Account number", value: p.bank_account, full: true },
+      { type: "note", html: p.role === "admin"
+        ? "Partners share all approved sales. The company gets whatever the partners don't (e.g. 3 × 20% → company 40%). Sales assistants' commission is paid from the company's part."
+        : "Changing the commission rate affects <b>new</b> sales only. Sales already recorded keep the rate they were recorded with." },
+    );
+    openForm({
+      title: `Edit ${p.full_name || p.email}`, fields,
+      onSubmit: async (d) => {
+        await q(sb.from("profiles").update(d).eq("id", p.id));
+        toast("Saved"); await loadPeople(); reload();
+      },
+    });
+  }
+
+  // ---------- Tasks ----------
+  VIEWS.tasks = async (el) => {
+    const f = VIEWS.tasks.f || (VIEWS.tasks.f = { staff: "", status: "" });
+    let query = sb.from("tasks").select("*").eq("period", period).order("status").order("due_date", { nullsFirst: false });
+    if (!isAdmin()) query = query.eq("assigned_to", me.id);
+    else if (f.staff) query = query.eq("assigned_to", f.staff);
+    if (f.status) query = query.eq("status", f.status);
+    const tasks = await q(query);
+    const prio = { high: 0, medium: 1, low: 2 };
+    const order = { in_progress: 0, review: 1, todo: 2, done: 3 };
+    tasks.sort((a, b) => order[a.status] - order[b.status] || prio[a.priority] - prio[b.priority]);
+
+    const overdue = (t) => t.due_date && t.status !== "done" && t.due_date < todayISO();
+    const rows = tasks.map((t) => `<tr>
+      <td><b>${esc(t.title)}</b>${t.description ? `<div class="muted" style="font-size:12.5px;max-width:380px">${esc(t.description)}</div>` : ""}</td>
+      ${isAdmin() ? `<td>${person(people[t.assigned_to])}</td>` : ""}
+      <td>${statusPill(PRIORITY, t.priority)}</td>
+      <td>${overdue(t) ? `<span class="pill red">Overdue · ${fmtDate(t.due_date)}</span>` : fmtDate(t.due_date)}</td>
+      <td>${statusPill(TASK_STATUS, t.status)}</td>
+      <td>${progressBar(t.progress)}</td>
+      <td class="actions"><button class="btn sm" data-act="${isAdmin() ? "edit" : "update"}" data-id="${t.id}">${isAdmin() ? "Edit" : "Update"}</button></td>
+    </tr>`);
+
+    const filters = `${isAdmin() ? `<select data-filter="staff"><option value="">All staff</option>${staffOptions().map(([v, l]) => `<option value="${v}" ${v === f.staff ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>` : ""}
+      <select data-filter="status"><option value="">All statuses</option>${Object.entries(TASK_STATUS).map(([v, [l]]) => `<option value="${v}" ${v === f.status ? "selected" : ""}>${l}</option>`).join("")}</select>
+      ${isAdmin() ? `<button class="btn primary" data-act="new">+ New task</button>` : ""}`;
+    const done = tasks.filter((t) => t.status === "done").length;
+    el.innerHTML = `<div class="kpis">
+        ${kpi("Total tasks", tasks.length)}
+        ${kpi("Completed", done, "", "green")}
+        ${kpi("In progress", tasks.filter((t) => t.status === "in_progress" || t.status === "review").length)}
+        ${kpi("Overdue", tasks.filter(overdue).length, "", tasks.some(overdue) ? "amber" : "")}
+      </div>` +
+      card("Tasks", table(`<th>Task</th>${isAdmin() ? "<th>Assigned to</th>" : ""}<th>Priority</th><th>Due</th><th>Status</th><th>Progress</th><th></th>`,
+        rows, isAdmin() ? "No tasks for this month yet. Click “+ New task” to assign one." : "No tasks assigned to you this month."), `<div class="toolbar">${filters}</div>`);
+    $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.value; route(); }));
+    bindActions(el, {
+      new: () => taskForm(),
+      edit: (id) => taskForm(tasks.find((t) => t.id === id)),
+      update: (id) => taskUpdateForm(tasks.find((t) => t.id === id)),
+    });
+  };
+
+  function taskForm(t = {}) {
+    const isNew = !t.id;
+    openForm({
+      title: isNew ? "New task" : "Edit task",
+      fields: [
+        { name: "title", label: "Task title", value: t.title, required: true, full: true },
+        { name: "description", label: "Description / target", type: "textarea", value: t.description, full: true },
+        { name: "assigned_to", label: "Assign to", type: "select", value: t.assigned_to, options: staffOptions(), blank: "Unassigned" },
+        { name: "period", label: "Month", type: "month", value: (t.period || period).slice(0, 7), required: true },
+        { name: "priority", label: "Priority", type: "select", value: t.priority || "medium", options: Object.entries(PRIORITY).map(([v, [l]]) => [v, l]) },
+        { name: "due_date", label: "Due date", type: "date", value: t.due_date },
+        { name: "status", label: "Status", type: "select", value: t.status || "todo", options: Object.entries(TASK_STATUS).map(([v, [l]]) => [v, l]) },
+        { name: "progress", label: "Progress (%)", type: "number", value: t.progress ?? 0, min: 0, max: 100 },
+      ],
+      onSubmit: async (d) => {
+        d.progress = d.progress ?? 0;
+        if (isNew) await q(sb.from("tasks").insert(d));
+        else await q(sb.from("tasks").update(d).eq("id", t.id));
+        toast(isNew ? "Task created" : "Task updated"); route();
+      },
+      danger: isNew ? null : { label: "Delete task", confirm: "Delete this task?", onClick: async () => { await q(sb.from("tasks").delete().eq("id", t.id)); toast("Task deleted"); route(); } },
+    });
+  }
+
+  function taskUpdateForm(t) {
+    openForm({
+      title: t.title,
+      fields: [
+        { type: "note", html: esc(t.description || "No description.") + (t.due_date ? `<br><b>Due:</b> ${fmtDate(t.due_date)}` : "") },
+        { name: "status", label: "Status", type: "select", value: t.status, options: Object.entries(TASK_STATUS).map(([v, [l]]) => [v, l]) },
+        { name: "progress", label: "Progress (%)", type: "number", value: t.progress, min: 0, max: 100 },
+        { name: "summary", label: "What did you do? (adds to your work log)", type: "textarea", full: true, placeholder: "Optional" },
+        { name: "hours", label: "Hours spent", type: "number", min: 0, max: 24, step: "0.5" },
+      ],
+      submit: "Update",
+      onSubmit: async (d) => {
+        await q(sb.from("tasks").update({ status: d.status, progress: d.progress ?? 0 }).eq("id", t.id));
+        if (d.summary) await q(sb.from("work_logs").insert({ staff_id: me.id, task_id: t.id, summary: d.summary, hours: d.hours, log_date: todayISO() }));
+        toast("Task updated"); route();
+      },
+    });
+  }
+
+  // ---------- Work logs ----------
+  VIEWS.logs = async (el) => {
+    const [from, to] = range();
+    const f = VIEWS.logs.f || (VIEWS.logs.f = { staff: "" });
+    let query = sb.from("work_logs").select("*, task:tasks(title)").gte("log_date", from).lt("log_date", to)
+      .order("log_date", { ascending: false }).order("created_at", { ascending: false });
+    if (!isAdmin()) query = query.eq("staff_id", me.id);
+    else if (f.staff) query = query.eq("staff_id", f.staff);
+    const logs = await q(query);
+    const hours = logs.reduce((a, l) => a + Number(l.hours || 0), 0);
+    const rows = logs.map((l) => `<tr>
+      <td style="white-space:nowrap">${fmtDate(l.log_date)}</td>
+      ${isAdmin() ? `<td>${person(people[l.staff_id])}</td>` : ""}
+      <td>${l.task ? esc(l.task.title) : `<span class="muted">General</span>`}</td>
+      <td style="max-width:460px">${esc(l.summary)}</td>
+      <td class="num">${l.hours ?? "—"}</td>
+      <td class="actions">${l.staff_id === me.id ? `<button class="btn sm" data-act="edit" data-id="${l.id}">Edit</button>` : isAdmin() ? `<button class="btn sm danger" data-act="del" data-id="${l.id}">Delete</button>` : ""}</td>
+    </tr>`);
+    const tools = `${isAdmin() ? `<select data-filter="staff"><option value="">All staff</option>${staffOptions().map(([v, l]) => `<option value="${v}" ${v === f.staff ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>` : ""}
+      <button class="btn primary" data-act="new">+ Add entry</button>`;
+    el.innerHTML = `<div class="kpis">${kpi("Entries", logs.length)}${kpi("Hours logged", hours.toLocaleString())}${isAdmin() ? kpi("Staff who logged", new Set(logs.map((l) => l.staff_id)).size) : ""}</div>` +
+      card("Work log", table(`<th>Date</th>${isAdmin() ? "<th>Staff</th>" : ""}<th>Task</th><th>What was done</th><th class="num">Hours</th><th></th>`,
+        rows, "No work logged for this month."), `<div class="toolbar">${tools}</div>`);
+    $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.value; route(); }));
+    bindActions(el, {
+      new: () => logForm(),
+      edit: (id) => logForm(logs.find((l) => l.id === id)),
+      del: async (id) => { if (confirm("Delete this log entry?")) { await q(sb.from("work_logs").delete().eq("id", id)); toast("Deleted"); route(); } },
+    });
+  };
+
+  async function logForm(l = {}) {
+    const isNew = !l.id;
+    const myTasks = await q(sb.from("tasks").select("id,title").eq("assigned_to", me.id).eq("period", period).order("title"));
+    openForm({
+      title: isNew ? "Add work log entry" : "Edit work log entry",
+      fields: [
+        { name: "log_date", label: "Date", type: "date", value: l.log_date || todayISO(), required: true },
+        { name: "hours", label: "Hours", type: "number", value: l.hours, min: 0, max: 24, step: "0.5" },
+        { name: "task_id", label: "Related task", type: "select", value: l.task_id, options: myTasks.map((t) => [t.id, t.title]), blank: "General / no task", full: true },
+        { name: "summary", label: "What did you work on?", type: "textarea", value: l.summary, required: true, full: true },
+      ],
+      onSubmit: async (d) => {
+        if (isNew) await q(sb.from("work_logs").insert({ ...d, staff_id: me.id }));
+        else await q(sb.from("work_logs").update(d).eq("id", l.id));
+        toast("Saved"); if (location.hash === "#/logs") route(); else location.hash = "#/logs";
+      },
+      danger: isNew ? null : { label: "Delete", confirm: "Delete this entry?", onClick: async () => { await q(sb.from("work_logs").delete().eq("id", l.id)); toast("Deleted"); route(); } },
+    });
+  }
+
+  // ---------- Sales ----------
+  VIEWS.sales = async (el) => {
+    const [from, to] = range();
+    const f = VIEWS.sales.f || (VIEWS.sales.f = { staff: "", status: "" });
+    let query = sb.from("sales").select("*").gte("sale_date", from).lt("sale_date", to).order("sale_date", { ascending: false });
+    if (!isAdmin()) query = query.eq("staff_id", me.id);
+    else if (f.staff) query = query.eq("staff_id", f.staff);
+    if (f.status) query = query.eq("status", f.status);
+    const sales = await q(query);
+    const approved = sales.filter((s) => s.status === "approved");
+    const total = (arr, k) => arr.reduce((a, s) => a + Number(s[k]), 0);
+
+    const rows = sales.map((s) => `<tr>
+      <td style="white-space:nowrap">${fmtDate(s.sale_date)}</td>
+      ${isAdmin() ? `<td>${person(people[s.staff_id])}</td>` : ""}
+      <td><b>${esc(s.client_name)}</b>${s.client_contact ? `<div class="muted" style="font-size:12px">${esc(s.client_contact)}</div>` : ""}</td>
+      <td>${esc(s.product)}</td>
+      <td class="num">${money(s.amount)}</td>
+      <td class="num">${money(s.commission_amount)}<div class="muted" style="font-size:12px">${Number(s.commission_rate)}%</div></td>
+      <td>${statusPill(SALE_STATUS, s.status)}${s.review_note ? `<div class="muted" style="font-size:12px">${esc(s.review_note)}</div>` : ""}</td>
+      <td class="actions">${isAdmin()
+        ? (s.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${s.id}">Approve</button><button class="btn sm danger" data-act="reject" data-id="${s.id}">Reject</button>` : "") + `<button class="btn sm" data-act="edit" data-id="${s.id}">Edit</button>`
+        : (s.status === "pending" ? `<button class="btn sm danger" data-act="del" data-id="${s.id}">Delete</button>` : "")}</td>
+    </tr>`);
+
+    const tools = `${isAdmin() ? `<select data-filter="staff"><option value="">All staff</option>${staffOptions().map(([v, l]) => `<option value="${v}" ${v === f.staff ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>` : ""}
+      <select data-filter="status"><option value="">All statuses</option>${Object.entries(SALE_STATUS).map(([v, [l]]) => `<option value="${v}" ${v === f.status ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <button class="btn primary" data-act="new">+ Record sale</button>`;
+
+    el.innerHTML = (isAdmin() ? "" : `<div class="alert info">You earn <b>${Number(me.commission_rate)}% commission</b> on every sale an admin approves. Record each sale here with the client details.</div>`) +
+      `<div class="kpis">
+        ${kpi("Approved sales", money(total(approved, "amount")), `${approved.length} sales`, "green")}
+        ${kpi(isAdmin() ? "Commission payable" : "My commission", money(total(approved, "commission_amount")), "", "amber")}
+        ${kpi("Awaiting approval", sales.filter((s) => s.status === "pending").length, money(total(sales.filter((s) => s.status === "pending"), "amount")))}
+      </div>` +
+      card("Sales", table(`<th>Date</th>${isAdmin() ? "<th>Sold by</th>" : ""}<th>Client</th><th>Product / system</th><th class="num">Amount</th><th class="num">Commission</th><th>Status</th><th></th>`,
+        rows, "No sales recorded for this month."), `<div class="toolbar">${tools}</div>`);
+
+    $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.value; route(); }));
+    bindActions(el, {
+      new: () => saleForm(),
+      edit: (id) => saleForm(sales.find((s) => s.id === id)),
+      approve: async (id) => { await q(sb.from("sales").update({ status: "approved" }).eq("id", id)); toast("Sale approved"); reload(); },
+      reject: (id) => openForm({
+        title: "Reject sale", submit: "Reject",
+        fields: [{ name: "review_note", label: "Reason (visible to staff member)", type: "textarea", full: true, required: true }],
+        onSubmit: async (d) => { await q(sb.from("sales").update({ status: "rejected", review_note: d.review_note }).eq("id", id)); toast("Sale rejected"); reload(); },
+      }),
+      del: async (id) => { if (confirm("Delete this sale?")) { await q(sb.from("sales").delete().eq("id", id)); toast("Deleted"); route(); } },
+    });
+  };
+
+  function saleForm(s = {}) {
+    const isNew = !s.id;
+    const fields = [];
+    if (isAdmin()) fields.push({ name: "staff_id", label: "Sold by", type: "select", value: s.staff_id, options: staffOptions(), required: true, full: true });
+    fields.push(
+      { name: "client_name", label: "Client name", value: s.client_name, required: true },
+      { name: "client_contact", label: "Client phone / email", value: s.client_contact },
+      { name: "product", label: "Product / system sold", value: s.product, required: true, full: true },
+      { name: "sale_date", label: "Sale date", type: "date", value: s.sale_date || todayISO(), required: true },
+      { name: "amount", label: `Sale amount (${CFG.currency || "LKR"})`, type: "number", value: s.amount, min: 0.01, step: "0.01", required: true },
+      { name: "notes", label: "Notes", type: "textarea", value: s.notes, full: true },
+    );
+    if (isAdmin() && !isNew) fields.push(
+      { name: "status", label: "Status", type: "select", value: s.status, options: Object.entries(SALE_STATUS).map(([v, [l]]) => [v, l]) },
+      { name: "review_note", label: "Review note", value: s.review_note },
+    );
+    fields.push({ type: "note", id: "commission-preview", html: "" });
+
+    openForm({
+      title: isNew ? "Record a sale" : "Edit sale",
+      submit: isNew ? (isAdmin() ? "Record sale" : "Submit for approval") : "Save",
+      fields,
+      onInput: (form) => {
+        const amt = Number(form.elements.amount.value || 0);
+        const who = isAdmin() ? people[form.elements.staff_id.value] : me;
+        const rate = !isNew && s.staff_id === who?.id ? Number(s.commission_rate) : Number(who?.commission_rate ?? 0);
+        if (who?.role === "admin") { $("#commission-preview").innerHTML = "Sold by a partner, so there's <b>no sales commission</b>. The company keeps its full share."; return; }
+        $("#commission-preview").innerHTML = who
+          ? `Commission at <b>${rate}%</b>: <b>${money((amt * rate) / 100)}</b>${isAdmin() ? "" : ". It is paid once an admin approves the sale."}`
+          : "Select who made the sale to see the commission.";
+      },
+      onSubmit: async (d) => {
+        if (!isAdmin()) d.staff_id = me.id;
+        if (isNew) {
+          if (isAdmin()) d.status = "approved"; // sales recorded by an admin are approved straight away
+          await q(sb.from("sales").insert(d));
+        } else await q(sb.from("sales").update(d).eq("id", s.id));
+        toast(isNew ? (isAdmin() ? "Sale recorded" : "Sale submitted for approval") : "Sale updated"); reload();
+      },
+      danger: isNew || !isAdmin() ? null : { label: "Delete sale", confirm: "Delete this sale?", onClick: async () => { await q(sb.from("sales").delete().eq("id", s.id)); toast("Deleted"); reload(); } },
+    });
+  }
+
+  // ---------- Profit split (partners 20% each, company 40%, commission from company part) ----------
+  const partners = () => Object.values(people).filter((p) => p.role === "admin" && p.status === "active" && Number(p.share_percent) > 0)
+    .sort((a, b) => (a.full_name || "").localeCompare(b.full_name || ""));
+  async function splitCard() {
+    const x = (await q(sb.rpc("company_split", { p_period: period })))[0] || { sales_total: 0, sales_count: 0, company_gross: 0, commissions: 0, company_keeps: 0 };
+    const total = Number(x.sales_total);
+    const companyPct = 100 - partners().reduce((a, p) => a + Number(p.share_percent), 0);
+    const row = (label, pct, amount, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="num">${pct}</td><td class="num">${money(amount)}</td></tr>`;
+    const body = `<div class="table-wrap"><table class="split"><thead><tr><th>Who</th><th class="num">Share</th><th class="num">Amount</th></tr></thead><tbody>
+      ${row(`<b>Total approved sales</b> <span class="muted">(${x.sales_count} sales)</span>`, "100%", total, "split-total")}
+      ${partners().map((p) => row(`${person(p, "Partner")}`, Number(p.share_percent) + "%", (total * p.share_percent) / 100)).join("")}
+      ${row("<b>EPOCH company</b>", companyPct + "%", x.company_gross, "split-company")}
+      ${row(`<span class="indent">− Sales assistant commissions</span>`, "", -x.commissions, "split-sub")}
+      ${row(`<span class="indent"><b>Company keeps</b></span>`, total ? Math.round((x.company_keeps / total) * 1000) / 10 + "%" : "", x.company_keeps, "split-keeps")}
+    </tbody></table></div>`;
+    return card(`Profit split · ${monthLabel(period)}`, body);
+  }
+
+  // ---------- Payroll (admin) ----------
+  VIEWS.payroll = async (el) => {
+    const [from, to] = range();
+    const [pays, pending] = await Promise.all([
+      q(sb.from("payments").select("*").eq("period", period)),
+      q(sb.from("sales").select("id").eq("status", "pending").gte("sale_date", from).lt("sale_date", to)),
+    ]);
+    pays.sort((a, b) => a.pay_type.localeCompare(b.pay_type) * -1 || (people[a.staff_id]?.full_name || "").localeCompare(people[b.staff_id]?.full_name || ""));
+    const split = await splitCard();
+    const tot = (k) => pays.reduce((a, p) => a + Number(p[k]), 0);
+    const paid = pays.filter((p) => p.status === "paid");
+
+    const rows = pays.map((p) => `<tr>
+      <td>${person(people[p.staff_id], people[p.staff_id]?.bank_account ? `${people[p.staff_id].bank_name || ""} ${people[p.staff_id].bank_account}` : "No bank details")}</td>
+      <td>${payType(p)}</td>
+      <td class="num">${p.sales_count}</td>
+      <td class="num">${money(p.sales_total)}</td>
+      <td class="num">${money(earned(p))}</td>
+      <td class="num">${Number(p.bonus) ? money(p.bonus) : "—"}</td>
+      <td class="num">${Number(p.deductions) ? "−" + money(p.deductions) : "—"}</td>
+      <td class="num"><b>${money(p.net_amount)}</b></td>
+      <td>${statusPill(PAY_STATUS, p.status)}${p.status === "paid" ? `<div class="muted" style="font-size:12px">${fmtDate(p.paid_on)}${p.reference ? " · " + esc(p.reference) : ""}</div>` : ""}</td>
+      <td class="actions">${p.status === "pending" ? `<button class="btn sm success" data-act="pay" data-id="${p.id}">Mark paid</button>` : ""}<button class="btn sm" data-act="edit" data-id="${p.id}">Edit</button><button class="btn sm" data-act="slip" data-id="${p.id}">Payslip</button></td>
+    </tr>`);
+    const foot = pays.length ? `<tfoot><tr><td>Total</td><td></td><td></td><td></td><td class="num">${money(tot("commission_total") + tot("share_amount"))}</td><td class="num">${money(tot("bonus"))}</td><td class="num">−${money(tot("deductions"))}</td><td class="num">${money(tot("net_amount"))}</td><td colspan="2"></td></tr></tfoot>` : "";
+
+    el.innerHTML =
+      (pending.length ? `<div class="alert"><b>${pending.length}</b> sale${pending.length > 1 ? "s" : ""} for this month ${pending.length > 1 ? "are" : "is"} still pending. Approve ${pending.length > 1 ? "them" : "it"} before calculating payroll so the commission is included.<span class="spacer"></span><a class="btn sm" href="#/sales">Review sales</a></div>` : "") +
+      `<div class="kpis">
+        ${kpi("Total to pay out", money(tot("net_amount")), `${pays.length} people`)}
+        ${kpi("Paid", money(paid.reduce((a, p) => a + Number(p.net_amount), 0)), `${paid.length} payments`, "green")}
+        ${kpi("Still to pay", money(pays.filter((p) => p.status === "pending").reduce((a, p) => a + Number(p.net_amount), 0)), `${pays.length - paid.length} payments`, "amber")}
+      </div>` + split +
+      card(`Payroll · ${monthLabel(period)}`, table(
+        `<th>Name</th><th>Type</th><th class="num">Sales</th><th class="num">Sales value</th><th class="num">Commission / share</th><th class="num">Bonus</th><th class="num">Deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
+        rows, "No payroll yet for this month. Click “Calculate payroll” to build it from approved sales.", foot),
+        `<div class="toolbar">${pays.length ? `<button class="btn" data-act="csv">Export CSV</button>` : ""}<button class="btn primary" data-act="calc">${pays.length ? "Recalculate payroll" : "Calculate payroll"}</button></div>`) +
+      `<p class="muted">Payroll is calculated from <b>approved</b> sales in the month. Each partner gets their share of <b>all</b> approved sales. Each sales assistant gets their commission on their <b>own</b> sales, paid out of the company's part. Recalculating updates unpaid rows only. Rows marked <b>Paid</b> are locked, and so are their sales.</p>`;
+
+    bindActions(el, {
+      calc: async (_, btn) => {
+        btn.disabled = true;
+        try { const n = await q(sb.rpc("generate_payroll", { p_period: period })); toast(`Payroll calculated for ${n} staff member${n === 1 ? "" : "s"}`); route(); }
+        finally { btn.disabled = false; }
+      },
+      pay: (id) => markPaid(pays.find((p) => p.id === id)),
+      edit: (id) => editPayment(pays.find((p) => p.id === id)),
+      slip: (id) => printPayslip(pays.find((p) => p.id === id)),
+      csv: () => downloadCSV(`EPOCH-payroll-${period.slice(0, 7)}.csv`, [
+        ["Name", "Email", "Type", "Bank", "Account number", "Sales", "Sales value (LKR)", "Commission (LKR)", "Share %", "Share (LKR)", "Bonus (LKR)", "Deductions (LKR)", "Net pay (LKR)", "Status", "Paid on", "Reference"],
+        ...pays.map((p) => { const w = people[p.staff_id] || {}; return [w.full_name, w.email, p.pay_type === "share" ? "Partner share" : "Commission", w.bank_name, w.bank_account, p.sales_count, p.sales_total, p.commission_total, p.share_percent, p.share_amount, p.bonus, p.deductions, p.net_amount, p.status, p.paid_on, p.reference]; }),
+      ]),
+    });
+  };
+
+  const earned = (p) => Number(p.commission_total) + Number(p.share_amount || 0);
+  const payType = (p) => p.pay_type === "share" ? pill(`Partner ${Number(p.share_percent)}%`, "blue") : pill(`Commission ${Number(people[p.staff_id]?.commission_rate ?? 5)}%`, "gray");
+
+  function markPaid(p) {
+    const who = people[p.staff_id];
+    openForm({
+      title: `Mark paid: ${who?.full_name || ""}`, submit: "Confirm payment",
+      fields: [
+        { type: "note", html: `Net pay <b>${money(p.net_amount)}</b> for ${monthLabel(p.period)}${who?.bank_account ? `<br>Bank: ${esc(who.bank_name || "")} ${esc(who.bank_account)}` : ""}<br>Make the bank transfer first, then record it here.` },
+        { name: "paid_on", label: "Paid on", type: "date", value: todayISO(), required: true },
+        { name: "reference", label: "Bank / transfer reference", value: p.reference, required: true },
+        { name: "notes", label: "Notes", type: "textarea", value: p.notes, full: true },
+      ],
+      onSubmit: async (d) => { await q(sb.from("payments").update({ ...d, status: "paid" }).eq("id", p.id)); toast("Payment recorded"); route(); },
+    });
+  }
+
+  function editPayment(p) {
+    openForm({
+      title: `Edit payment: ${people[p.staff_id]?.full_name || ""}`,
+      fields: [
+        { type: "note", html: p.pay_type === "share"
+          ? `Partner share: ${Number(p.share_percent)}% of ${money(p.sales_total)} company sales = <b>${money(p.share_amount)}</b>`
+          : `Commission from ${p.sales_count} approved sales: <b>${money(p.commission_total)}</b>` },
+        { name: "bonus", label: "Bonus", type: "number", value: p.bonus, min: 0, step: "0.01" },
+        { name: "deductions", label: "Deductions / advances", type: "number", value: p.deductions, min: 0, step: "0.01" },
+        { name: "status", label: "Status", type: "select", value: p.status, options: Object.entries(PAY_STATUS).map(([v, [l]]) => [v, l]) },
+        { name: "reference", label: "Bank reference", value: p.reference },
+        { name: "notes", label: "Notes (shown on payslip)", type: "textarea", value: p.notes, full: true },
+      ],
+      onSubmit: async (d) => {
+        d.bonus = d.bonus ?? 0; d.deductions = d.deductions ?? 0;
+        await q(sb.from("payments").update(d).eq("id", p.id)); toast("Payment updated"); route();
+      },
+      danger: p.status === "pending" ? { label: "Remove", confirm: "Remove this payroll row?", onClick: async () => { await q(sb.from("payments").delete().eq("id", p.id)); toast("Removed"); route(); } } : null,
+    });
+  }
+
+  // ---------- My payments (staff) ----------
+  VIEWS.payments = async (el) => {
+    const pays = await q(sb.from("payments").select("*").eq("staff_id", me.id).order("period", { ascending: false }));
+    const paidTotal = pays.filter((p) => p.status === "paid").reduce((a, p) => a + Number(p.net_amount), 0);
+    const rows = pays.map((p) => `<tr>
+      <td><b>${monthLabel(p.period)}</b></td>
+      <td class="num">${p.sales_count}</td>
+      <td class="num">${money(p.commission_total)}</td>
+      <td class="num">${Number(p.bonus) ? money(p.bonus) : "—"}</td>
+      <td class="num">${Number(p.deductions) ? "−" + money(p.deductions) : "—"}</td>
+      <td class="num"><b>${money(p.net_amount)}</b></td>
+      <td>${statusPill(PAY_STATUS, p.status)}${p.status === "paid" ? `<div class="muted" style="font-size:12px">${fmtDate(p.paid_on)}</div>` : ""}</td>
+      <td class="actions"><button class="btn sm" data-act="slip" data-id="${p.id}">Payslip</button></td>
+    </tr>`);
+    el.innerHTML = `<div class="kpis">${kpi("Total received", money(paidTotal), `${pays.filter((p) => p.status === "paid").length} payments`, "green")}${kpi("Commission rate", Number(me.commission_rate) + "%")}</div>` +
+      card("Payment history", table(`<th>Month</th><th class="num">Sales</th><th class="num">Commission</th><th class="num">Bonus</th><th class="num">Deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
+        rows, "No payments yet. Payments appear here after an admin runs payroll for the month."));
+    bindActions(el, { slip: (id) => printPayslip(pays.find((p) => p.id === id)) });
+  };
+
+  // ---------- Payslip ----------
+  async function printPayslip(p) {
+    const who = people[p.staff_id] || me;
+    let sq = sb.from("sales").select("*").eq("status", "approved").gte("sale_date", p.period).lt("sale_date", nextMonth(p.period)).order("sale_date");
+    if (p.pay_type !== "share") sq = sq.eq("staff_id", p.staff_id);
+    const sales = await q(sq);
+    const isShare = p.pay_type === "share";
+    $("#print-area").innerHTML = `<div class="payslip">
+      <div class="payslip-head"><div><img class="payslip-logo" src="images/logo-full.jpg" alt="${esc(CFG.companyName || "EPOCH")}" /><div class="muted">${p.pay_type === "share" ? "Partner share statement" : "Commission payslip"}</div></div><h2>${monthLabel(p.period)}<br>${statusPill(PAY_STATUS, p.status)}</h2></div>
+      <div class="info">
+        <div><b>Name:</b> ${esc(who.full_name)}</div><div><b>Position:</b> ${esc(who.position)}</div>
+        <div><b>Email:</b> ${esc(who.email)}</div><div><b>${p.pay_type === "share" ? "Partner share" : "Commission rate"}:</b> ${Number(p.pay_type === "share" ? p.share_percent : who.commission_rate)}%</div>
+        <div><b>Bank:</b> ${esc(who.bank_name || "—")}</div><div><b>Account:</b> ${esc(who.bank_account || "—")}</div>
+        ${p.status === "paid" ? `<div><b>Paid on:</b> ${fmtDate(p.paid_on)}</div><div><b>Reference:</b> ${esc(p.reference || "—")}</div>` : ""}
+      </div>
+      <table><thead><tr><th>Date</th><th>Client</th><th>Product</th><th class="num">Sale amount</th><th class="num">${isShare ? `Your ${Number(p.share_percent)}%` : "Commission"}</th></tr></thead>
+      <tbody>${sales.map((s) => `<tr><td>${fmtDate(s.sale_date)}</td><td>${esc(s.client_name)}</td><td>${esc(s.product)}</td><td class="num">${money(s.amount)}</td><td class="num">${money(isShare ? (s.amount * p.share_percent) / 100 : s.commission_amount)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">No approved sales this month.</td></tr>`}</tbody></table>
+      <table style="margin-top:20px"><tbody>
+        <tr><td>${isShare ? `Partner share: ${Number(p.share_percent)}% of all company sales (${p.sales_count} sales, total ${money(p.sales_total)})` : `Commission (${p.sales_count} sales, total ${money(p.sales_total)})`}</td><td class="num">${money(earned(p))}</td></tr>
+        <tr><td>Bonus</td><td class="num">${money(p.bonus)}</td></tr>
+        <tr><td>Deductions / advances</td><td class="num">−${money(p.deductions)}</td></tr>
+        <tr class="net"><td><b>Net pay</b></td><td class="num"><b>${money(p.net_amount)}</b></td></tr>
+      </tbody></table>
+      ${p.notes ? `<p><b>Notes:</b> ${esc(p.notes)}</p>` : ""}
+      <div class="foot">Generated ${fmtDateTime(new Date().toISOString())} · ${esc(CFG.companyName || "EPOCH")} Team Management</div>
+    </div>`;
+    window.print();
+  }
+
+  // ---------- Activity log (admin) ----------
+  VIEWS.activity = async (el) => {
+    const rows = await q(sb.from("activity_log").select("*").order("created_at", { ascending: false }).limit(200));
+    const name = (id) => people[id]?.full_name || people[id]?.email || "Unknown";
+    const verb = { insert: "created", update: "updated", delete: "deleted" };
+    const describe = (r) => {
+      const d = r.details || {};
+      switch (r.entity) {
+        case "sales": return `sale <b>${money(d.amount)}</b> to ${esc(d.client_name)} by ${esc(name(d.staff_id))} ${statusPill(SALE_STATUS, d.status)}`;
+        case "payments": return `payment for ${esc(name(d.staff_id))}, ${d.period ? monthLabel(d.period) : ""}: <b>${money(d.net_amount)}</b> ${statusPill(PAY_STATUS, d.status)}`;
+        case "profiles": return `profile of ${esc(d.full_name || d.email)} ${statusPill(USER_STATUS, d.status)}`;
+        case "tasks": return `task “${esc(d.title)}”${d.assigned_to ? ` for ${esc(name(d.assigned_to))}` : ""}`;
+        case "leave_requests": return `leave for ${esc(name(d.staff_id))}, ${fmtDate(d.start_date)} – ${fmtDate(d.end_date)} ${statusPill(LEAVE_STATUS, d.status)}`;
+        case "attendance": return `attendance of ${esc(name(d.staff_id))} on ${fmtDate(d.work_date)}`;
+        case "announcements": return `announcement “${esc(d.title)}”`;
+        case "documents": return `document “${esc(d.title)}” for ${esc(name(d.staff_id))}`;
+        default: return r.entity;
+      }
+    };
+    el.innerHTML = card("Recent activity (last 200)", rows.length
+      ? `<ul class="feed">${rows.map((r) => `<li>${r.actor ? avatar(people[r.actor]) : `<span class="avatar" style="background:#8a94a8">S</span>`}<div><b>${r.actor ? esc(name(r.actor)) : "System"}</b> ${verb[r.action] || r.action} ${describe(r)}</div><span class="when">${fmtDateTime(r.created_at)}</span></li>`).join("")}</ul>`
+      : `<div class="empty">No activity yet.</div>`);
+  };
+
+  // ---------- Attendance ----------
+  const fmtTime = (d) => d ? new Date(d).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "—";
+  const hoursBetween = (a, b) => (a && b ? (new Date(b) - new Date(a)) / 36e5 : 0);
+  const fmtHours = (h) => h ? `${Math.floor(h)}h ${String(Math.round((h % 1) * 60)).padStart(2, "0")}m` : "—";
+
+  async function todayCard() {
+    const rec = (await q(sb.from("attendance").select("*").eq("staff_id", me.id).eq("work_date", todayISO()))).at(0);
+    let body;
+    if (!rec) body = `<div class="clock"><div><div class="muted">You haven't checked in today</div><div class="clock-time" data-clock></div></div><button class="btn primary lg" data-act="checkin">Check in</button></div>`;
+    else if (!rec.check_out) body = `<div class="clock"><div><div class="muted">Checked in at <b>${fmtTime(rec.check_in)}</b></div><div class="clock-time" data-clock></div></div><button class="btn danger lg" data-act="checkout" data-id="${rec.id}">Check out</button></div>`;
+    else body = `<div class="clock"><div><div class="muted">Today: ${fmtTime(rec.check_in)} – ${fmtTime(rec.check_out)}</div><div class="clock-time">${fmtHours(hoursBetween(rec.check_in, rec.check_out))}</div></div>${pill("Done for today", "green")}</div>`;
+    return card(`Today · ${fmtDate(todayISO())}`, `<div class="card-body">${body}</div>`);
+  }
+  const attendanceActions = {
+    checkin: async (_, btn) => { btn.disabled = true; await q(sb.from("attendance").insert({ staff_id: me.id, work_date: todayISO(), check_in: new Date().toISOString() })); toast("Checked in. Have a good day!"); route(); },
+    checkout: async (id, btn) => { if (!confirm("Check out for today?")) return; btn.disabled = true; await q(sb.from("attendance").update({ check_out: new Date().toISOString() }).eq("id", id)); toast("Checked out. See you tomorrow!"); route(); },
+  };
+  function startClock(el) {
+    clearInterval(startClock.t);
+    const tick = () => $$("[data-clock]", el).forEach((c) => (c.textContent = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })));
+    tick(); startClock.t = setInterval(tick, 1000);
+  }
+
+  VIEWS.attendance = async (el) => {
+    const [from, to] = range();
+    const f = VIEWS.attendance.f || (VIEWS.attendance.f = { staff: "" });
+    let query = sb.from("attendance").select("*").gte("work_date", from).lt("work_date", to).order("work_date", { ascending: false });
+    if (!isAdmin()) query = query.eq("staff_id", me.id);
+    else if (f.staff) query = query.eq("staff_id", f.staff);
+    const [rows, today] = await Promise.all([q(query), todayCard()]);
+    const totalH = rows.reduce((a, r) => a + hoursBetween(r.check_in, r.check_out), 0);
+    let html = today;
+
+    if (isAdmin()) {
+      const [todayRows, leaves, summary] = await Promise.all([
+        q(sb.from("attendance").select("*").eq("work_date", todayISO())),
+        q(sb.from("leave_requests").select("staff_id").eq("status", "approved").lte("start_date", todayISO()).gte("end_date", todayISO())),
+        q(sb.rpc("monthly_summary", { p_period: period })),
+      ]);
+      const onLeave = new Set(leaves.map((l) => l.staff_id));
+      const staff = activePeople().filter((p) => p.role === "staff");
+      const byId = Object.fromEntries(todayRows.map((r) => [r.staff_id, r]));
+      const state = (p) => byId[p.id] ? (byId[p.id].check_out ? pill(`Out ${fmtTime(byId[p.id].check_out)}`, "gray") : pill(`In since ${fmtTime(byId[p.id].check_in)}`, "green")) : onLeave.has(p.id) ? pill("On leave", "blue") : pill("Not checked in", "amber");
+      html += `<div class="kpis">${kpi("Present today", `${staff.filter((p) => byId[p.id]).length} / ${staff.length}`, "", "green")}${kpi("On leave today", staff.filter((p) => onLeave.has(p.id)).length)}${kpi("Hours this month", fmtHours(totalH), f.staff ? esc(people[f.staff]?.full_name) : "All staff")}</div>`;
+      html += card("Who's in today", table(`<th>Staff member</th><th>Status</th>`, staff.map((p) => `<tr><td>${person(p, p.position)}</td><td>${state(p)}</td></tr>`), "No active staff."));
+      html += card(`Monthly attendance · ${monthLabel(period)}`, table(`<th>Staff member</th><th class="num">Days present</th><th class="num">Leave days</th>`,
+        summary.map((r) => `<tr><td>${person(people[r.staff_id] || { id: r.staff_id, full_name: r.full_name })}</td><td class="num">${r.days_present}</td><td class="num">${r.leave_days}</td></tr>`), "No staff."));
+    } else {
+      html += `<div class="kpis">${kpi("Days present", rows.filter((r) => r.check_in).length)}${kpi("Hours this month", fmtHours(totalH))}</div>`;
+    }
+    const recRows = rows.map((r) => `<tr>
+      <td style="white-space:nowrap">${fmtDate(r.work_date)}</td>
+      ${isAdmin() ? `<td>${person(people[r.staff_id])}</td>` : ""}
+      <td>${fmtTime(r.check_in)}</td><td>${r.check_out ? fmtTime(r.check_out) : r.work_date === todayISO() ? pill("Working", "green") : pill("No check-out", "amber")}</td>
+      <td class="num">${fmtHours(hoursBetween(r.check_in, r.check_out))}</td>
+      <td>${esc(r.note || "")}</td>
+      <td class="actions">${isAdmin() ? `<button class="btn sm" data-act="edit" data-id="${r.id}">Edit</button>` : ""}</td>
+    </tr>`);
+    const tools = isAdmin() ? `<div class="toolbar"><select data-filter="staff"><option value="">All staff</option>${staffOptions().map(([v, l]) => `<option value="${v}" ${v === f.staff ? "selected" : ""}>${esc(l)}</option>`).join("")}</select><button class="btn" data-act="add">+ Add record</button></div>` : "";
+    html += card("Attendance records", table(`<th>Date</th>${isAdmin() ? "<th>Staff</th>" : ""}<th>Check in</th><th>Check out</th><th class="num">Hours</th><th>Note</th><th></th>`, recRows, "No attendance records this month."), tools);
+    el.innerHTML = html;
+    startClock(el);
+    $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.value; route(); }));
+    bindActions(el, { ...attendanceActions, edit: (id) => attendanceForm(rows.find((r) => r.id === id)), add: () => attendanceForm() });
+  };
+
+  function attendanceForm(r = {}) {
+    const isNew = !r.id;
+    const local = (ts) => ts ? new Date(new Date(ts).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+    openForm({
+      title: isNew ? "Add attendance record" : `Edit attendance: ${people[r.staff_id]?.full_name || ""}`,
+      fields: [
+        ...(isNew ? [{ name: "staff_id", label: "Staff member", type: "select", options: staffOptions(), required: true, full: true }] : []),
+        { name: "work_date", label: "Date", type: "date", value: r.work_date || todayISO(), required: true, full: true },
+        { name: "check_in", label: "Check in", type: "datetime-local", value: local(r.check_in), required: true },
+        { name: "check_out", label: "Check out", type: "datetime-local", value: local(r.check_out) },
+        { name: "note", label: "Note", value: r.note, full: true, placeholder: "e.g. Forgot to check out" },
+      ],
+      onSubmit: async (d) => {
+        d.check_in = d.check_in ? new Date(d.check_in).toISOString() : null;
+        d.check_out = d.check_out ? new Date(d.check_out).toISOString() : null;
+        if (isNew) await q(sb.from("attendance").insert(d)); else await q(sb.from("attendance").update(d).eq("id", r.id));
+        toast("Saved"); route();
+      },
+      danger: isNew ? null : { label: "Delete", confirm: "Delete this attendance record?", onClick: async () => { await q(sb.from("attendance").delete().eq("id", r.id)); toast("Deleted"); route(); } },
+    });
+  }
+
+  // ---------- Leave ----------
+  const LEAVE_STATUS = { pending: ["Pending", "amber"], approved: ["Approved", "green"], rejected: ["Rejected", "red"], cancelled: ["Cancelled", "gray"] };
+  const LEAVE_TYPE = { annual: "Annual", sick: "Sick", casual: "Casual", unpaid: "Unpaid", other: "Other" };
+
+  VIEWS.leave = async (el) => {
+    const f = VIEWS.leave.f || (VIEWS.leave.f = { status: isAdmin() ? "pending" : "" });
+    let query = sb.from("leave_requests").select("*").order("start_date", { ascending: false }).limit(200);
+    if (!isAdmin()) query = query.eq("staff_id", me.id);
+    if (f.status) query = query.eq("status", f.status);
+    const rows = await q(query);
+    const year = todayISO().slice(0, 4);
+    const myYear = !isAdmin() ? await q(sb.from("leave_requests").select("days, leave_type").eq("staff_id", me.id).eq("status", "approved").gte("start_date", `${year}-01-01`).lte("start_date", `${year}-12-31`)) : [];
+    const upcoming = isAdmin() ? await q(sb.from("leave_requests").select("*").eq("status", "approved").gte("end_date", todayISO()).order("start_date").limit(10)) : [];
+
+    const tr = rows.map((l) => `<tr>
+      ${isAdmin() ? `<td>${person(people[l.staff_id])}</td>` : ""}
+      <td>${LEAVE_TYPE[l.leave_type]}</td>
+      <td style="white-space:nowrap">${fmtDate(l.start_date)} – ${fmtDate(l.end_date)}</td>
+      <td class="num">${l.days}</td>
+      <td style="max-width:320px">${esc(l.reason || "")}</td>
+      <td>${statusPill(LEAVE_STATUS, l.status)}${l.review_note ? `<div class="muted" style="font-size:12px">${esc(l.review_note)}</div>` : ""}</td>
+      <td class="actions">${isAdmin()
+        ? (l.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${l.id}">Approve</button><button class="btn sm danger" data-act="reject" data-id="${l.id}">Reject</button>` : `<button class="btn sm" data-act="reopen" data-id="${l.id}">Reopen</button>`)
+        : (l.status === "pending" ? `<button class="btn sm danger" data-act="cancel" data-id="${l.id}">Cancel</button>` : "")}</td>
+    </tr>`);
+    const tools = `<div class="toolbar"><select data-filter="status"><option value="">All requests</option>${Object.entries(LEAVE_STATUS).map(([v, [l]]) => `<option value="${v}" ${v === f.status ? "selected" : ""}>${l}</option>`).join("")}</select>${isAdmin() ? "" : `<button class="btn primary" data-act="new">+ Request leave</button>`}</div>`;
+    let html = "";
+    if (!isAdmin()) html += `<div class="kpis">${kpi(`Leave taken in ${year}`, myYear.reduce((a, l) => a + l.days, 0) + " days")}${kpi("Sick leave", myYear.filter((l) => l.leave_type === "sick").reduce((a, l) => a + l.days, 0) + " days")}${kpi("Pending requests", rows.filter((l) => l.status === "pending").length, "", "amber")}</div>`;
+    else html += card("On leave now & upcoming", table(`<th>Staff member</th><th>Type</th><th>Dates</th><th class="num">Days</th>`,
+      upcoming.map((l) => `<tr><td>${person(people[l.staff_id])}</td><td>${LEAVE_TYPE[l.leave_type]}</td><td>${fmtDate(l.start_date)} – ${fmtDate(l.end_date)}</td><td class="num">${l.days}</td></tr>`), "Nobody is on leave."));
+    html += card(isAdmin() ? "Leave requests" : "My leave requests", table(`${isAdmin() ? "<th>Staff member</th>" : ""}<th>Type</th><th>Dates</th><th class="num">Days</th><th>Reason</th><th>Status</th><th></th>`, tr, "No leave requests here."), tools);
+    el.innerHTML = html;
+    $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.value; route(); }));
+    const set = async (id, patch, msg) => { await q(sb.from("leave_requests").update(patch).eq("id", id)); toast(msg); reload(); };
+    bindActions(el, {
+      new: () => openForm({
+        title: "Request leave", submit: "Send request",
+        fields: [
+          { name: "leave_type", label: "Type", type: "select", options: Object.entries(LEAVE_TYPE), value: "annual", full: true },
+          { name: "start_date", label: "From", type: "date", required: true, value: todayISO() },
+          { name: "end_date", label: "To", type: "date", required: true, value: todayISO() },
+          { name: "reason", label: "Reason", type: "textarea", full: true },
+        ],
+        onSubmit: async (d) => {
+          if (d.end_date < d.start_date) { toast("The end date must be on or after the start date", true); throw new Error("dates"); }
+          await q(sb.from("leave_requests").insert({ ...d, staff_id: me.id })); toast("Leave request sent"); route();
+        },
+      }),
+      cancel: (id) => confirm("Cancel this leave request?") && set(id, { status: "cancelled" }, "Request cancelled"),
+      approve: (id) => set(id, { status: "approved" }, "Leave approved"),
+      reopen: (id) => set(id, { status: "pending", review_note: null }, "Request reopened"),
+      reject: (id) => openForm({
+        title: "Reject leave request", submit: "Reject",
+        fields: [{ name: "review_note", label: "Reason (visible to staff member)", type: "textarea", full: true, required: true }],
+        onSubmit: (d) => set(id, { status: "rejected", review_note: d.review_note }, "Leave rejected"),
+      }),
+    });
+  };
+
+  // ---------- Announcements ----------
+  VIEWS.announcements = async (el) => {
+    const rows = await q(sb.from("announcements").select("*").order("pinned", { ascending: false }).order("created_at", { ascending: false }).limit(100));
+    el.innerHTML = (isAdmin() ? `<div class="toolbar" style="margin-bottom:16px"><button class="btn primary" data-act="new">+ New announcement</button></div>` : "") +
+      (rows.length ? rows.map((a) => `<div class="card announcement ${a.pinned ? "pinned" : ""}">
+        <div class="card-head"><h2>${a.pinned ? "📌 " : ""}${esc(a.title)}</h2><span class="spacer"></span>
+          ${isAdmin() ? `<button class="btn sm" data-act="edit" data-id="${a.id}">Edit</button>` : ""}</div>
+        <div class="card-body"><div class="ann-body">${esc(a.body)}</div>
+        <div class="muted" style="margin-top:12px;font-size:12.5px">${esc(people[a.created_by]?.full_name || "EPOCH admin")} · ${fmtDateTime(a.created_at)}</div></div></div>`).join("")
+        : card("Announcements", `<div class="empty">No announcements yet.</div>`));
+    bindActions(el, { new: () => announcementForm(), edit: (id) => announcementForm(rows.find((a) => a.id === id)) });
+  };
+
+  function announcementForm(a = {}) {
+    const isNew = !a.id;
+    openForm({
+      title: isNew ? "New announcement" : "Edit announcement", submit: isNew ? "Post to team" : "Save",
+      fields: [
+        { name: "title", label: "Title", value: a.title, required: true, full: true },
+        { name: "body", label: "Message", type: "textarea", value: a.body, required: true, full: true },
+        { name: "pinned", label: "Pin to top", type: "select", value: String(!!a.pinned), options: [["false", "No"], ["true", "Yes, keep it at the top"]], full: true },
+        ...(isNew ? [{ type: "note", html: "Everyone on the team gets a notification." }] : []),
+      ],
+      onSubmit: async (d) => {
+        d.pinned = d.pinned === "true";
+        if (isNew) await q(sb.from("announcements").insert(d)); else await q(sb.from("announcements").update(d).eq("id", a.id));
+        toast(isNew ? "Announcement posted" : "Saved"); route();
+      },
+      danger: isNew ? null : { label: "Delete", confirm: "Delete this announcement?", onClick: async () => { await q(sb.from("announcements").delete().eq("id", a.id)); toast("Deleted"); route(); } },
+    });
+  }
+
+  // ---------- Documents ----------
+  const DOC_TYPE = { contract: "Contract", id: "NIC / ID copy", certificate: "Certificate", cv: "CV", bank: "Bank details", other: "Other" };
+  const BUCKET = "staff-documents";
+  const fmtSize = (b) => !b ? "" : b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.ceil(b / 1024) + " KB";
+
+  VIEWS.documents = async (el) => {
+    const f = VIEWS.documents.f || (VIEWS.documents.f = { staff: "" });
+    let query = sb.from("documents").select("*").order("created_at", { ascending: false });
+    if (!isAdmin()) query = query.eq("staff_id", me.id);
+    else if (f.staff) query = query.eq("staff_id", f.staff);
+    const docs = await q(query);
+    const rows = docs.map((d) => `<tr>
+      <td><b>${esc(d.title)}</b><div class="muted" style="font-size:12px">${esc(d.file_path.split("/").pop().replace(/^\d+-/, ""))} ${fmtSize(d.file_size)}</div></td>
+      ${isAdmin() ? `<td>${person(people[d.staff_id])}</td>` : ""}
+      <td>${pill(DOC_TYPE[d.doc_type] || d.doc_type, "blue")}</td>
+      <td>${fmtDate(d.created_at)}</td>
+      <td class="actions"><button class="btn sm" data-act="open" data-id="${d.id}">Open</button><button class="btn sm danger" data-act="del" data-id="${d.id}">Delete</button></td>
+    </tr>`);
+    const tools = `<div class="toolbar">${isAdmin() ? `<select data-filter="staff"><option value="">All staff</option>${staffOptions().map(([v, l]) => `<option value="${v}" ${v === f.staff ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>` : ""}<button class="btn primary" data-act="upload">+ Upload</button></div>`;
+    el.innerHTML = `<div class="alert info">Files are private. ${isAdmin() ? "Each staff member sees only their own documents." : "Only you and the EPOCH admins can see your documents."} Maximum file size is 10 MB.</div>` +
+      card("Documents", table(`<th>Document</th>${isAdmin() ? "<th>Staff member</th>" : ""}<th>Type</th><th>Uploaded</th><th></th>`, rows, "No documents uploaded yet."), tools);
+    $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.value; route(); }));
+    bindActions(el, {
+      upload: () => openForm({
+        title: "Upload document", submit: "Upload",
+        fields: [
+          ...(isAdmin() ? [{ name: "staff_id", label: "Staff member", type: "select", options: staffOptions(), value: f.staff, required: true, full: true }] : []),
+          { name: "title", label: "Title", required: true, placeholder: "e.g. Employment contract 2026" },
+          { name: "doc_type", label: "Type", type: "select", options: Object.entries(DOC_TYPE), value: "other" },
+          { name: "file", label: "File (PDF, image, Word, up to 10 MB)", type: "file", required: true, full: true },
+        ],
+        onSubmit: async (d) => {
+          const file = d.file;
+          if (file.size > 10 * 1048576) { toast("File is larger than 10 MB", true); throw new Error("size"); }
+          const staffId = isAdmin() ? d.staff_id : me.id;
+          const path = `${staffId}/${Date.now()}-${file.name.replace(/[^\w.\-]+/g, "_")}`;
+          const up = await sb.storage.from(BUCKET).upload(path, file, { contentType: file.type || undefined });
+          if (up.error) { toast(up.error.message, true); throw up.error; }
+          await q(sb.from("documents").insert({ staff_id: staffId, title: d.title, doc_type: d.doc_type, file_path: path, file_size: file.size }));
+          toast("Document uploaded"); route();
+        },
+      }),
+      open: async (id) => {
+        const d = docs.find((x) => x.id === id);
+        const win = window.open("", "_blank");
+        const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(d.file_path, 120);
+        if (error) { win?.close(); return toast(error.message, true); }
+        if (win) win.location = data.signedUrl; else location.href = data.signedUrl;
+      },
+      del: async (id) => {
+        const d = docs.find((x) => x.id === id);
+        if (!confirm(`Delete “${d.title}”?`)) return;
+        const rm = await sb.storage.from(BUCKET).remove([d.file_path]);
+        if (rm.error) return toast(rm.error.message, true);
+        await q(sb.from("documents").delete().eq("id", id)); toast("Deleted"); route();
+      },
+    });
+  };
+
+  // ---------- Monthly staff report (admin, printable) ----------
+  async function printStaffReport(id) {
+    const p = people[id];
+    const [from, to] = range();
+    toast("Preparing report…");
+    const [summary, tasks, logs, sales, att, leave] = await Promise.all([
+      q(sb.rpc("monthly_summary", { p_period: period })),
+      q(sb.from("tasks").select("*").eq("assigned_to", id).eq("period", period).order("due_date", { nullsFirst: false })),
+      q(sb.from("work_logs").select("*, task:tasks(title)").eq("staff_id", id).gte("log_date", from).lt("log_date", to).order("log_date")),
+      q(sb.from("sales").select("*").eq("staff_id", id).gte("sale_date", from).lt("sale_date", to).order("sale_date")),
+      q(sb.from("attendance").select("*").eq("staff_id", id).gte("work_date", from).lt("work_date", to).order("work_date")),
+      q(sb.from("leave_requests").select("*").eq("staff_id", id).eq("status", "approved").lt("start_date", to).gte("end_date", from)),
+    ]);
+    const s = summary.find((r) => r.staff_id === id) || {};
+    const hours = att.reduce((a, r) => a + hoursBetween(r.check_in, r.check_out), 0);
+    const t = (head, rows, empty) => `<table><thead><tr>${head}</tr></thead><tbody>${rows.join("") || `<tr><td colspan="9" class="muted">${empty}</td></tr>`}</tbody></table>`;
+    $("#print-area").innerHTML = `<div class="payslip report">
+      <div class="payslip-head"><div><img class="payslip-logo" src="images/logo-full.jpg" alt="EPOCH" /><div class="muted">Monthly staff report</div></div><h2>${monthLabel(period)}</h2></div>
+      <div class="info"><div><b>Name:</b> ${esc(p.full_name)}</div><div><b>Position:</b> ${esc(p.position)}</div><div><b>Email:</b> ${esc(p.email)}</div><div><b>Phone:</b> ${esc(p.phone || "—")}</div></div>
+      <div class="report-kpis">
+        <div><b>${s.tasks_done || 0}/${s.tasks_total || 0}</b>tasks done</div><div><b>${Math.round(s.avg_progress || 0)}%</b>avg. progress</div>
+        <div><b>${s.days_present || 0}</b>days present</div><div><b>${fmtHours(hours)}</b>at work</div><div><b>${s.leave_days || 0}</b>leave days</div>
+        <div><b>${s.sales_count || 0}</b>approved sales</div><div><b>${money(s.sales_total)}</b>sales value</div><div><b>${money(s.commission)}</b>commission</div>
+      </div>
+      <h3>Tasks</h3>${t("<th>Task</th><th>Due</th><th>Status</th><th class='num'>Progress</th>", tasks.map((x) => `<tr><td>${esc(x.title)}</td><td>${fmtDate(x.due_date)}</td><td>${TASK_STATUS[x.status][0]}</td><td class="num">${x.progress}%</td></tr>`), "No tasks.")}
+      <h3>Sales</h3>${t("<th>Date</th><th>Client</th><th>Product</th><th>Status</th><th class='num'>Amount</th><th class='num'>Commission</th>", sales.map((x) => `<tr><td>${fmtDate(x.sale_date)}</td><td>${esc(x.client_name)}</td><td>${esc(x.product)}</td><td>${SALE_STATUS[x.status][0]}</td><td class="num">${money(x.amount)}</td><td class="num">${money(x.commission_amount)}</td></tr>`), "No sales.")}
+      <h3>Attendance</h3>${t("<th>Date</th><th>In</th><th>Out</th><th class='num'>Hours</th>", att.map((x) => `<tr><td>${fmtDate(x.work_date)}</td><td>${fmtTime(x.check_in)}</td><td>${fmtTime(x.check_out)}</td><td class="num">${fmtHours(hoursBetween(x.check_in, x.check_out))}</td></tr>`), "No attendance records.")}
+      ${leave.length ? `<h3>Leave</h3>${t("<th>Type</th><th>From</th><th>To</th><th class='num'>Days</th>", leave.map((x) => `<tr><td>${LEAVE_TYPE[x.leave_type]}</td><td>${fmtDate(x.start_date)}</td><td>${fmtDate(x.end_date)}</td><td class="num">${x.days}</td></tr>`), "")}` : ""}
+      <h3>Work log</h3>${t("<th>Date</th><th>Task</th><th>What was done</th><th class='num'>Hours</th>", logs.map((x) => `<tr><td>${fmtDate(x.log_date)}</td><td>${esc(x.task?.title || "General")}</td><td>${esc(x.summary)}</td><td class="num">${x.hours ?? ""}</td></tr>`), "No work log entries.")}
+      <div class="foot">Generated ${fmtDateTime(new Date().toISOString())} by ${esc(me.full_name)} · EPOCH Team Management</div>
+    </div>`;
+    setTimeout(() => window.print(), 300);
+  }
+
+  // ---------- CSV export ----------
+  function downloadCSV(name, rows) {
+    const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const blob = new Blob(["﻿" + rows.map((r) => r.map(cell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  // ---------- Notifications ----------
+  let notifs = [];
+  async function loadNotifications() {
+    if (!me) return;
+    const { data } = await sb.from("notifications").select("*").order("created_at", { ascending: false }).limit(40);
+    notifs = data || [];
+    const unread = notifs.filter((n) => !n.read_at).length;
+    $$(".bell-count").forEach((b) => { b.textContent = unread > 9 ? "9+" : unread; b.classList.toggle("hidden", !unread); });
+    renderNotifPanel();
+  }
+  function renderNotifPanel() {
+    $("#notif-list").innerHTML = notifs.length ? notifs.map((n) => `<li class="${n.read_at ? "" : "unread"}" data-notif="${n.id}">
+      <div><b>${esc(n.title)}</b>${n.body ? `<div class="muted">${esc(n.body)}</div>` : ""}<div class="when">${fmtDateTime(n.created_at)}</div></div></li>`).join("")
+      : `<li class="empty">You're all caught up.</li>`;
+  }
+  $$(".bell").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); $("#notif-panel").classList.toggle("hidden"); }));
+  document.addEventListener("click", (e) => { if (!e.target.closest("#notif-panel")) $("#notif-panel").classList.add("hidden"); });
+  $("#notif-list").addEventListener("click", async (e) => {
+    const li = e.target.closest("[data-notif]");
+    if (!li) return;
+    const n = notifs.find((x) => x.id === li.dataset.notif);
+    $("#notif-panel").classList.add("hidden");
+    if (!n.read_at) await sb.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", n.id);
+    if (n.link) { if (location.hash === n.link) route(); else location.hash = n.link; }
+    loadNotifications();
+  });
+  $("#notif-readall").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    await sb.from("notifications").update({ read_at: new Date().toISOString() }).is("read_at", null);
+    loadNotifications();
+  });
+  setInterval(loadNotifications, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadNotifications(); refreshBadges(); } });
+
+  // ---------- Profile ----------
+  VIEWS.profile = async (el) => {
+    el.innerHTML = `<div class="grid-2">
+      ${card("Personal details", `<form id="profile-form" class="card-body modal-body" style="padding:20px;max-height:none">
+        <label class="full">Email<input value="${esc(me.email)}" disabled /></label>
+        <label>Full name<input name="full_name" value="${esc(me.full_name)}" required /></label>
+        <label>Phone<input name="phone" value="${esc(me.phone)}" /></label>
+        <label>Bank &amp; branch<input name="bank_name" value="${esc(me.bank_name)}" /></label>
+        <label>Account number<input name="bank_account" value="${esc(me.bank_account)}" /></label>
+        <div class="full"><button class="btn primary" type="submit">Save details</button></div>
+      </form>`)}
+      ${card("Account", `<div class="card-body">
+        <p><b>Position:</b> ${esc(me.position)}</p>
+        <p><b>Role:</b> ${isAdmin() ? "Administrator" : "Staff"}</p>
+        ${isAdmin() ? `<p><b>Partner share:</b> ${Number(me.share_percent)}% of all approved sales</p>` : `<p><b>Commission rate:</b> ${Number(me.commission_rate)}%</p>`}
+        <p><b>Joined:</b> ${fmtDate(me.joined_on)}</p>
+        <button class="btn" data-act="pw">Change password</button>
+      </div>`)}
+    </div>`;
+    $("#profile-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const d = readForm(e.target);
+      await q(sb.from("profiles").update(d).eq("id", me.id));
+      await loadPeople(); renderShell(); toast("Details saved");
+    };
+    bindActions(el, { pw: () => changePassword() });
+  };
+
+  function changePassword(fromReset = false) {
+    openForm({
+      title: fromReset ? "Set a new password" : "Change password", submit: "Update password",
+      fields: [
+        { name: "password", label: "New password", type: "password", required: true, full: true },
+        { name: "confirm", label: "Confirm new password", type: "password", required: true, full: true },
+      ],
+      onSubmit: async (d) => {
+        if (d.password.length < 8) { toast("Password must be at least 8 characters", true); throw new Error("short"); }
+        if (d.password !== d.confirm) { toast("Passwords do not match", true); throw new Error("mismatch"); }
+        await q(sb.auth.updateUser({ password: d.password }));
+        toast("Password updated");
+      },
+    });
+  }
+})();

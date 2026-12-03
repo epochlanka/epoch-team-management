@@ -1,0 +1,80 @@
+# EPOCH Team Management Tool
+
+A web app (HTML, CSS and JavaScript) with a PostgreSQL database on Supabase. It works on computers and phones, and can be installed on a phone's home screen.
+
+- **Supabase project:** `epoch-team-management` (Mumbai)
+- **Admins:** listed in the `admin_emails` table in the database
+
+## Features
+
+| | Admins | Staff |
+|---|---|---|
+| **Dashboard** | Who's present today, task progress, hours, sales, commission, latest work, top sellers, pending approvals | Check in/out, own tasks, days present, sales, commission, latest payment |
+| **Announcements** | Post, edit, pin, delete (everyone is notified) | Read |
+| **Staff** | Approve new hires; set position, role, status, commission %; **print a monthly report** for each person | — |
+| **Monthly tasks** | Create, assign, edit | Update status and progress |
+| **Work logs** | See everyone's daily updates | Write daily updates |
+| **Attendance** | Who's in today, monthly days present, fix records | Check in / check out (the server records the time) |
+| **Leave** | Approve or reject requests; see who is on leave | Request leave, cancel a pending request, see days taken this year |
+| **Sales & commission** | Approve or reject sales; record sales for staff | Record sales (5% commission once approved) |
+| **Payroll** | Calculate monthly commission, add bonus or deductions, mark paid, payslips, **export CSV** | View and print payslips |
+| **Documents** | Upload and view any staff member's files | Upload and view own files (contract, NIC, CV…) |
+| **Notifications** 🔔 | New sign-ups, sales, leave requests, completed tasks | New tasks, sale or leave decisions, payments, announcements |
+| **Activity log** | Who changed what, and when | — |
+
+All the rules are enforced in the database, not just in the screens. For example:
+- Staff only see their own data.
+- Staff can't approve their own sales or leave.
+- Staff can't change their own commission rate.
+- Check-in times come from the server clock.
+- Once a month's pay is marked paid, that payment and its sales are locked.
+
+## How money is split
+
+The split is done on each month's **approved sales**:
+
+| Sale of LKR 100,000 | Share | Amount |
+|---|---|---|
+| Hishma (partner) | 20% | 20,000 |
+| Ravindu (partner) | 20% | 20,000 |
+| Hansa (partner) | 20% | 20,000 |
+| EPOCH company | 40% | 40,000 |
+| ↳ Sales assistant commission (5% of the sale, paid from the company's part) | | −5,000 |
+| ↳ **Company keeps** | 35% | **35,000** |
+
+- If a partner makes the sale, there's no commission, so the company keeps the full 40%.
+- Partner percentages can be changed on the Staff page, but they can't add up to more than 100%.
+- **Payroll → Calculate payroll** creates one payment row per partner (their share) and one per sales assistant (their commission).
+
+## Database files
+
+1. `database/schema.sql`: profiles, tasks, work logs, sales, payroll, activity log
+2. `database/002_full_features.sql`: attendance, leave, announcements, notifications, documents
+3. `database/003_partner_shares.sql`: partner shares (20% each), company split, payroll for partners
+
+All three have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
+
+**Add another admin** (SQL Editor):
+```sql
+insert into public.admin_emails (email) values ('ravindu@example.com');
+```
+
+## Running it
+
+- **On this computer:** `./start.sh`, then open http://localhost:8080. Phones on the same Wi-Fi can use the address it prints.
+- **Online, for everyone (GitHub Pages):** every push to the `main` branch publishes the website files automatically (see `.github/workflows/pages.yml`). Only `index.html`, `manifest.webmanifest`, `css/`, `js/` and `images/` go online. Then, in Supabase → **Authentication → URL Configuration**:
+  - set **Site URL** to the new address;
+  - add the same address under **Redirect URLs**.
+
+  This makes sign-up and password-reset emails open the app.
+
+## Files
+
+- `index.html`: page structure
+- `css/styles.css`: design, including the phone layout
+- `js/app.js`: app logic
+- `js/config.js`: Supabase connection settings (publishable key only)
+- `images/`: logo, tab icon and home-screen icons
+- `manifest.webmanifest`: lets phones install it as an app
+- `database/`: SQL files
+- `old-local-version/`: the first browser-only version (can be deleted)
