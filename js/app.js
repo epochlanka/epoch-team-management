@@ -538,12 +538,23 @@
       { name: "bank_name", label: "Bank & branch", value: p.bank_name },
       { name: "bank_account", label: "Account number", value: p.bank_account, full: true },
       { type: "note", html: p.role === "admin"
-        ? "Partners share all approved sales. The company gets whatever the partners don't (e.g. 3 × 20% → company 40%). Sales assistants' commission is paid from the company's part."
+        ? (self ? "" : "To remove a partner, first set their partner share to 0%. ") + "Partners share all approved sales. The company gets whatever the partners don't (e.g. 3 × 20% → company 40%). Sales assistants' commission is paid from the company's part."
         : "Changing the commission rate affects <b>new</b> sales only. Sales already recorded keep the rate they were recorded with." },
     );
+    const partner = p.role === "admin" && Number(p.share_percent) > 0;
     openForm({
       title: `Edit ${p.full_name || p.email}`, fields,
+      danger: !self && !partner && {
+        label: "Remove",
+        confirm: `Remove ${p.full_name || p.email}?\n\nIf they have no sales or payments, their account and everything about them (attendance, leave, work logs, documents) is deleted.\n\nIf they do, their sales and payslips are kept for your records and they can no longer sign in.`,
+        onClick: async () => {
+          const r = await accountsAPI({ action: "remove", user_id: p.id });
+          toast(r.mode === "deleted" ? `${p.full_name || "Account"} removed` : `${p.full_name || "Account"} can no longer sign in. Their sales and payslips are kept.`);
+          VIEWS.staff.filter = ""; await loadPeople(); reload();
+        },
+      },
       onSubmit: async (d) => {
+        if (p.status === "inactive" && d.status === "active") await accountsAPI({ action: "restore", user_id: p.id });
         await q(sb.from("profiles").update(d).eq("id", p.id));
         toast("Saved"); await loadPeople(); reload();
       },
