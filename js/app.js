@@ -181,19 +181,6 @@
     });
   });
 
-  $("#signup-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    withBusy(e.target, async ({ full_name, phone, email, password }) => {
-      const { data, error } = await sb.auth.signUp({
-        email: email.trim(), password,
-        options: { data: { full_name: full_name.trim(), phone: phone.trim() }, emailRedirectTo: redirectURL() },
-      });
-      if (error) return toast(error.message, true);
-      e.target.reset();
-      if (!data.session) showAuth("message", "Check your email", "We sent you a confirmation link. After confirming, an EPOCH admin needs to approve your account before you can sign in.");
-    });
-  });
-
   $("#forgot-form").addEventListener("submit", (e) => {
     e.preventDefault();
     withBusy(e.target, async ({ email }) => {
@@ -225,6 +212,46 @@
     if (recovering) { recovering = false; changePassword(true); }
   }
 
+  let jobRoles = [];
+  async function loadJobRoles() {
+    jobRoles = await q(sb.from("job_roles").select("*").order("name"));
+    return jobRoles;
+  }
+  const jobRoleOptions = () => jobRoles.map((r) => [r.id, r.name]);
+
+  // Calls the admin-users server function (creates logins, sets passwords)
+  async function accountsAPI(body) {
+    const { data, error } = await sb.functions.invoke("admin-users", { body });
+    if (error) {
+      let msg = error.message;
+      try { msg = (await error.context.json()).error || msg; } catch (_) {}
+      toast(msg, true);
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  const genPassword = () => {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+    const a = new Uint32Array(10); crypto.getRandomValues(a);
+    return [...a].map((n) => chars[n % chars.length]).join("");
+  };
+
+  function showLogin(name, email, password) {
+    openForm({
+      title: "Login details", submit: "Done",
+      fields: [{ type: "note", html: `Give these to <b>${esc(name)}</b>. They sign in at <b>${esc(location.origin + location.pathname)}</b> and can change the password from <b>My Profile</b>.
+        <div class="login-box"><div><span>Email</span><b>${esc(email)}</b></div><div><span>Password</span><b>${esc(password)}</b></div></div>
+        <button type="button" class="btn sm" id="copy-login">Copy</button>` }],
+      onSubmit: async () => {},
+    });
+    $("#modal-danger").hidden = true;
+    $("#copy-login").onclick = async () => {
+      try { await navigator.clipboard.writeText(`EPOCH Team Management\n${location.origin + location.pathname}\nEmail: ${email}\nPassword: ${password}`); toast("Copied"); }
+      catch (_) { toast("Couldn't copy. Please note it down.", true); }
+    };
+  }
+
   async function loadPeople() {
     const rows = await q(sb.from("profiles").select("*").order("full_name"));
     people = Object.fromEntries(rows.map((p) => [p.id, p]));
@@ -249,7 +276,7 @@
   };
   const TITLES = {
     dashboard: ["Dashboard", "Team progress for the selected month"],
-    staff: ["Staff", "Approve new hires and manage roles and commission rates"],
+    staff: ["Staff", "Add team members, job roles and commission rates"],
     tasks: ["Monthly Tasks", "Tasks assigned for the selected month"],
     logs: ["Work Logs", "Daily updates of what everyone is working on"],
     sales: ["Sales & Commission", "Sales recorded by staff. Approved sales earn commission"],
@@ -447,7 +474,7 @@
 
   // ---------- Staff (admin) ----------
   VIEWS.staff = async (el) => {
-    await loadPeople();
+    await Promise.all([loadPeople(), loadJobRoles()]);
     const filter = VIEWS.staff.filter || "";
     const list = Object.values(people)
       .filter((p) => !filter || p.status === filter)
@@ -460,13 +487,20 @@
       <td class="num">${p.role === "admin" ? `${Number(p.share_percent)}% share` : Number(p.commission_rate) + "% comm."}</td>
       <td>${esc(p.phone || "—")}</td>
       <td>${fmtDate(p.joined_on)}</td>
-      <td class="actions">${p.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${p.id}">Approve</button>` : ""}${p.role === "staff" && p.status !== "pending" ? `<button class="btn sm" data-act="report" data-id="${p.id}">Report</button>` : ""}<button class="btn sm" data-act="edit" data-id="${p.id}">Edit</button></td>
+      <td class="actions">${p.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${p.id}">Approve</button>` : ""}${p.role === "staff" && p.status !== "pending" ? `<button class="btn sm" data-act="report" data-id="${p.id}">Report</button>` : ""}${p.role === "staff" ? `<button class="btn sm" data-act="password" data-id="${p.id}">Password</button>` : ""}<button class="btn sm" data-act="edit" data-id="${p.id}">Edit</button></td>
     </tr>`);
-    el.innerHTML = `<div class="toolbar" style="margin-bottom:12px"><label class="month-picker">Report month <input type="month" id="report-month" value="${period.slice(0, 7)}" /></label></div><div class="alert info">New hires create their own account with <b>“New staff? Create account”</b> on the sign-in page. They appear here as <b>Awaiting approval</b>. Approve them to give access. <b>Report</b> prints a person's full monthly report for the month you pick: tasks, sales, attendance, leave and work log.</div>` +
+    el.innerHTML = `<div class="toolbar" style="margin-bottom:12px"><label class="month-picker">Report month <input type="month" id="report-month" value="${period.slice(0, 7)}" /></label></div><div class="alert info"><b>+ Add staff</b> creates a login (email and starting password) for a new team member. Give them the details; they can change the password later. <b>Report</b> prints a person's full monthly report for the month you pick.</div>` +
       card(`Team members (${list.length})`, table(
         `<th>Name</th><th>Position</th><th>Role</th><th>Status</th><th class="num">Commission / share</th><th>Phone</th><th>Joined</th><th></th>`,
         rows, "No one matches this filter."),
-        `<select id="staff-filter" style="width:auto">${[["", "All statuses"], ["pending", "Awaiting approval"], ["active", "Active"], ["inactive", "Inactive"]].map(([v, l]) => `<option value="${v}" ${v === filter ? "selected" : ""}>${l}</option>`).join("")}</select>`);
+        `<select id="staff-filter" style="width:auto">${[["", "All statuses"], ["pending", "Awaiting approval"], ["active", "Active"], ["inactive", "Inactive"]].map(([v, l]) => `<option value="${v}" ${v === filter ? "selected" : ""}>${l}</option>`).join("")}</select><button class="btn primary" data-act="add">+ Add staff</button>`) +
+      card("Job roles", table(
+        `<th>Role</th><th>Description</th><th class="num">Default commission</th><th class="num">People</th><th></th>`,
+        jobRoles.map((r) => `<tr><td><b>${esc(r.name)}</b></td><td class="text">${esc(r.description || "")}</td><td class="num">${Number(r.default_commission)}%</td>
+          <td class="num">${Object.values(people).filter((p) => p.job_role_id === r.id).length}</td>
+          <td class="actions"><button class="btn sm" data-act="editrole" data-id="${r.id}">Edit</button></td></tr>`),
+        "No job roles yet. Add one, e.g. Sales Assistant."),
+        `<button class="btn" data-act="addrole">+ New role</button>`);
     $("#staff-filter").onchange = (e) => { VIEWS.staff.filter = e.target.value; route(); };
     $("#report-month").onchange = (e) => { if (e.target.value) period = e.target.value + "-01"; $("#month").value = period.slice(0, 7); };
     bindActions(el, {
@@ -476,6 +510,10 @@
       },
       edit: (id) => editPerson(people[id]),
       report: (id) => printStaffReport(id),
+      add: () => addPerson(),
+      password: (id) => setPassword(people[id]),
+      addrole: () => jobRoleForm(),
+      editrole: (id) => jobRoleForm(jobRoles.find((r) => r.id === id)),
     });
   };
 
@@ -484,7 +522,9 @@
     const fields = [
       { name: "full_name", label: "Full name", value: p.full_name, required: true },
       { name: "phone", label: "Phone", value: p.phone },
-      { name: "position", label: "Position", value: p.position, required: true, placeholder: "e.g. Sales Assistant" },
+      p.role === "admin" || !jobRoles.length
+        ? { name: "position", label: "Position", value: p.position, required: true, placeholder: "e.g. Sales Assistant" }
+        : { name: "job_role_id", label: "Job role", type: "select", value: p.job_role_id, blank: "— Choose —", options: jobRoleOptions(), required: true },
       p.role === "admin"
         ? { name: "share_percent", label: "Partner share (%) of all sales", type: "number", value: p.share_percent, min: 0, max: 100, step: "0.01", required: true }
         : { name: "commission_rate", label: "Commission rate (%) on own sales", type: "number", value: p.commission_rate, min: 0, max: 100, step: "0.01", required: true },
@@ -506,6 +546,77 @@
       onSubmit: async (d) => {
         await q(sb.from("profiles").update(d).eq("id", p.id));
         toast("Saved"); await loadPeople(); reload();
+      },
+    });
+  }
+
+  function addPerson() {
+    const password = genPassword();
+    const sales = jobRoles.find((r) => /sales/i.test(r.name)) || jobRoles[0];
+    let lastJob = sales?.id || "";
+    openForm({
+      title: "Add staff member", submit: "Create login",
+      fields: [
+        { name: "full_name", label: "Full name", required: true },
+        { name: "phone", label: "Phone", type: "tel" },
+        { name: "email", label: "Email (used to sign in)", type: "email", required: true, full: true },
+        { name: "role", label: "Access", type: "select", value: "staff", options: [["staff", "Staff"], ["admin", "Admin (full access)"]] },
+        { name: "job_role_id", label: "Job role", type: "select", value: lastJob, blank: "— None —", options: jobRoleOptions() },
+        { name: "commission_rate", label: "Commission rate (%)", type: "number", value: sales ? Number(sales.default_commission) : 0, min: 0, max: 100, step: "0.01" },
+        { name: "password", label: "Starting password", value: password, required: true, min: 8 },
+        { type: "note", html: "Admins added here get full access but <b>no partner share</b>. Partner shares are set on the Staff page." },
+      ],
+      onInput: (form) => {
+        const job = form.elements.job_role_id.value;
+        if (job !== lastJob) {
+          lastJob = job;
+          const r = jobRoles.find((x) => x.id === job);
+          if (r) form.elements.commission_rate.value = Number(r.default_commission);
+        }
+        const admin = form.elements.role.value === "admin";
+        form.elements.commission_rate.closest("label").hidden = admin;
+      },
+      onSubmit: async (d) => {
+        if ((d.password || "").length < 8) { toast("The password must be at least 8 characters", true); throw new Error("short"); }
+        await accountsAPI({ action: "create", ...d, commission_rate: d.role === "admin" ? 0 : d.commission_rate });
+        await loadPeople();
+        setTimeout(() => showLogin(d.full_name, d.email.toLowerCase(), d.password), 50);
+        reload();
+      },
+    });
+  }
+
+  function setPassword(p) {
+    const password = genPassword();
+    openForm({
+      title: `New password for ${p.full_name || p.email}`, submit: "Set password",
+      fields: [
+        { name: "password", label: "New password", value: password, required: true, full: true },
+        { type: "note", html: "Use this when a staff member forgets their password. Their old password stops working." },
+      ],
+      onSubmit: async (d) => {
+        if ((d.password || "").length < 8) { toast("The password must be at least 8 characters", true); throw new Error("short"); }
+        await accountsAPI({ action: "set_password", user_id: p.id, password: d.password });
+        setTimeout(() => showLogin(p.full_name, p.email, d.password), 50);
+      },
+    });
+  }
+
+  function jobRoleForm(r) {
+    openForm({
+      title: r ? `Edit ${r.name}` : "New job role", submit: r ? "Save" : "Add role",
+      fields: [
+        { name: "name", label: "Role name", value: r?.name, required: true, placeholder: "e.g. Sales Assistant", full: true },
+        { name: "default_commission", label: "Default commission (%)", type: "number", value: r ? Number(r.default_commission) : 0, min: 0, max: 100, step: "0.01", required: true },
+        { name: "description", label: "Description", type: "textarea", value: r?.description, full: true },
+        { type: "note", html: "The default commission fills in when you add someone with this role. You can still change each person's rate. Renaming a role updates everyone's position." },
+      ],
+      danger: r && { label: "Delete", confirm: `Delete the "${r.name}" role? People with this role keep their position text.`,
+        onClick: async () => { await q(sb.from("job_roles").delete().eq("id", r.id)); toast("Role deleted"); reload(); } },
+      onSubmit: async (d) => {
+        if (r) await q(sb.from("job_roles").update(d).eq("id", r.id));
+        else await q(sb.from("job_roles").insert(d));
+        toast(r ? "Saved" : "Role added"); await loadPeople(); reload();
       },
     });
   }

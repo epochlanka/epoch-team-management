@@ -11,7 +11,7 @@ A web app (HTML, CSS and JavaScript) with a PostgreSQL database on Supabase. It 
 |---|---|---|
 | **Dashboard** | Who's present today, task progress, hours, sales, commission, latest work, top sellers, pending approvals | Check in/out, own tasks, days present, sales, commission, latest payment |
 | **Announcements** | Post, edit, pin, delete (everyone is notified) | Read |
-| **Staff** | Approve new hires; set position, role, status, commission %; **print a monthly report** for each person | — |
+| **Staff** | **Add staff** (creates their login: email + starting password); set a new password if they forget it; manage **job roles** (e.g. Sales Assistant, Developer) with a default commission %; set access, status, commission %; **print a monthly report** for each person | — |
 | **Monthly tasks** | Create, assign, edit | Update status and progress |
 | **Work logs** | See everyone's daily updates | Write daily updates |
 | **Attendance** | Who's in today, monthly days present, fix records | Check in / check out (the server records the time) |
@@ -51,8 +51,11 @@ The split is done on each month's **approved sales**:
 1. `database/schema.sql`: profiles, tasks, work logs, sales, payroll, activity log
 2. `database/002_full_features.sql`: attendance, leave, announcements, notifications, documents
 3. `database/003_partner_shares.sql`: partner shares (20% each), company split, payroll for partners
+4. `database/004_job_roles_admin_accounts.sql`: job roles; accounts created by admins are active straight away
 
-All three have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
+Server function: `supabase/functions/admin-users` (deployed as `admin-users`). It creates logins and sets passwords, and only works for active admins.
+
+All four have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
 
 **Add another admin** (SQL Editor):
 ```sql
@@ -66,7 +69,8 @@ insert into public.admin_emails (email) values ('ravindu@example.com');
   - set **Site URL** to the new address;
   - add the same address under **Redirect URLs**.
 
-  This makes sign-up and password-reset emails open the app.
+  This makes password-reset emails open the app.
+- **Turn off self sign-up** (recommended): Supabase → **Authentication → Sign In / Providers** → switch off **Allow new users to sign up**. Admins can still add staff from the app.
 
 ## Files
 

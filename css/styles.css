@@ -256,6 +256,11 @@ table.split .split-sub td { color: var(--red); font-size: 13px; }
 table.split .split-keeps td { font-weight: 700; color: var(--green); background: var(--green-soft); }
 table.split .indent { padding-left: 18px; display: inline-block; }
 .pct-m { display: none; }
+.login-box { margin: 10px 0; border: 1px solid var(--border); border-radius: 10px; background: #fff; overflow: hidden; }
+.login-box > div { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; }
+.login-box > div + div { border-top: 1px solid var(--border); }
+.login-box span { color: var(--muted); }
+.login-box b { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 15px; overflow-wrap: anywhere; text-align: right; }
 
 /* ---------- Responsive ---------- */
 .mobile-bar, #scrim { display: none; }

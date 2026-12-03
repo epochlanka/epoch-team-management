@@ -41,21 +41,10 @@
         <button class="btn primary block" type="submit">Sign in</button>
         <div class="auth-links">
           <a href="#" data-auth="forgot">Forgot password?</a>
-          <a href="#" data-auth="signup">New staff? Create account</a>
+          <span class="muted">No account? Ask an EPOCH admin.</span>
         </div>
       </form>
 
-      <!-- Sign up -->
-      <form id="signup-form" class="auth-card hidden">
-        <h2>Create staff account</h2>
-        <p class="muted">An admin must approve your account before you can use it.</p>
-        <label>Full name<input name="full_name" required /></label>
-        <label>Phone<input name="phone" type="tel" /></label>
-        <label>Email<input type="email" name="email" required autocomplete="email" /></label>
-        <label>Password<input type="password" name="password" required minlength="8" autocomplete="new-password" /></label>
-        <button class="btn primary block" type="submit">Create account</button>
-        <div class="auth-links"><a href="#" data-auth="login">Already have an account? Sign in</a></div>
-      </form>
 
       <!-- Forgot -->
       <form id="forgot-form" class="auth-card hidden">
