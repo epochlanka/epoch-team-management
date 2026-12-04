@@ -124,9 +124,9 @@ main { flex: 1; min-width: 0; padding: 26px 32px 40px; }
 .person .avatar { width: 30px; height: 30px; font-size: 11.5px; }
 
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; margin-bottom: 22px; }
-.kpi { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); }
+.kpi { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow); container-type: inline-size; min-width: 0; }
 .kpi .label { color: var(--muted); font-size: 13px; font-weight: 500; }
-.kpi .value { font-size: 26px; font-weight: 700; margin-top: 6px; letter-spacing: -.5px; }
+.kpi .value { font-size: 26px; font-size: clamp(15px, 11.5cqi, 26px); font-weight: 700; margin-top: 6px; letter-spacing: -.5px; white-space: nowrap; }
 .kpi .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .kpi.green .value { color: var(--green); }
 .kpi.amber .value { color: var(--amber); }
@@ -140,6 +140,8 @@ main { flex: 1; min-width: 0; padding: 26px 32px 40px; }
 .toolbar select, .toolbar input { width: auto; min-width: 160px; }
 
 .alert { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 10px; margin-bottom: 14px; background: var(--amber-soft); color: #7a4c02; }
+.alert > .alert-text { flex: 1; min-width: 0; line-height: 1.5; }
+.alert > .btn { flex-shrink: 0; }
 .alert.info { background: var(--accent-soft); color: #1f3f9e; }
 
 .table-wrap { overflow-x: auto; }
@@ -396,10 +398,63 @@ table.split .indent { padding-left: 18px; display: inline-block; }
 b.green { color: var(--green); }
 b.red { color: var(--red); }
 .push-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.push-prompt .push-actions { flex-shrink: 0; }
 .push-prompt { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; }
 .push-prompt > div:first-child > div { margin-top: 2px; }
 @media (max-width: 860px) {
   .push-prompt { display: block; }
   .push-prompt .push-actions { margin-top: 10px; }
   .push-prompt .push-actions .btn { flex: 1; }
+}
+
+/* ---------- Tables & laptops ---------- */
+.cell-sub { font-size: 12px; color: var(--muted); margin-top: 3px; font-weight: 400; }
+td.num .cell-sub { white-space: nowrap; }
+td.nowrap, .nowrap { white-space: nowrap; }
+.txt-green { color: var(--green); }
+.txt-red { color: var(--red); }
+.txt-amber { color: var(--amber); }
+td .progress { max-width: 220px; }
+
+@media (min-width: 861px) and (max-width: 1440px) {
+  main { padding: 24px 26px 40px; }
+  th { padding: 10px 12px; }
+  td { padding: 11px 12px; }
+  th:first-child, td:first-child { padding-left: 18px; }
+  th:last-child, td:last-child { padding-right: 18px; }
+  td:first-child .person { min-width: 150px; }
+}
+/* When space runs out, action buttons wrap instead of being cut off */
+@media (min-width: 861px) and (max-width: 1280px) {
+  td.actions { white-space: normal; }
+  td.actions:has(.btn + .btn + .btn) { width: 200px; }
+  td.actions .btn.sm { padding: 4px 8px; font-size: 12px; }
+  td .progress { min-width: 100px; }
+  td.num .cell-sub { white-space: normal; }
+  td:first-child:has(b) > .v, td:first-child > b:only-child { display: block; min-width: 150px; }
+  td.actions .btn { margin: 2px 0 2px 6px; }
+  td.actions .btn + .btn { margin-left: 6px; }
+  .kpis { gap: 12px; }
+  .grid-2 { gap: 16px; }
+}
+
+/* Small laptops: slim icon sidebar */
+@media (min-width: 861px) and (max-width: 1180px) {
+  .sidebar { width: 76px; padding: 18px 10px; }
+  .brand { justify-content: center; padding: 0 0 14px; }
+  .brand > :not(.logo) { display: none; }
+  .nav-section { font-size: 0; padding: 0; margin: 8px 10px; border-top: 1px solid var(--navy-2); }
+  .nav-link { justify-content: center; padding: 11px 0; font-size: 0; position: relative; gap: 0; }
+  .nav-link .ico { font-size: 16px; width: auto; }
+  .nav-link .badge { position: absolute; top: 3px; right: 5px; margin: 0; font-size: 10px; padding: 0 5px; line-height: 16px; }
+  .me { flex-direction: column; gap: 8px; padding: 12px 0 0; }
+  .me-text { display: none; }
+  main { padding: 22px 22px 40px; }
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .kpi { padding: 14px 16px; }
+}
+
+/* Large screens: keep content at a comfortable reading width */
+@media (min-width: 1700px) {
+  main > .topbar, main > #content { max-width: 1440px; margin-left: auto; margin-right: auto; }
 }

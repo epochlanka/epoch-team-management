@@ -304,7 +304,7 @@
     $("#me-role").textContent = isAdmin() ? "Administrator" : me.position;
     $("#nav").innerHTML = NAV[me.role].map(([id, label, ico]) => label === undefined
       ? `<div class="nav-section">${id}</div>`
-      : `<a class="nav-link" href="#/${id}" data-view="${id}"><span class="ico">${ico}</span>${label}<span class="badge hidden" data-badge="${id}"></span></a>`).join("");
+      : `<a class="nav-link" href="#/${id}" data-view="${id}" title="${label}"><span class="ico">${ico}</span>${label}<span class="badge hidden" data-badge="${id}"></span></a>`).join("");
     $("#month").value = period.slice(0, 7);
     refreshBadges();
   }
@@ -339,6 +339,7 @@
     try {
       await VIEWS[view](content);
       labelTables(content);
+      tidyAlerts(content);
       if (view === "dashboard") pushPrompt(content);
     } catch (err) {
       console.error(err);
@@ -346,6 +347,18 @@
     }
   }
   const reload = () => { refreshBadges(); return route(); };
+
+  // Banners: keep the message text together (bold words must not become separate columns)
+  function tidyAlerts(root) {
+    $$(".alert", root).forEach((a) => {
+      if (a.querySelector(":scope > .alert-text") || a.id === "push-prompt") return;
+      const msg = document.createElement("div");
+      msg.className = "alert-text";
+      while (a.firstChild && !(a.firstChild.nodeType === 1 && (a.firstChild.matches(".spacer, .btn")))) msg.append(a.firstChild);
+      a.prepend(msg);
+      a.querySelector(":scope > .spacer")?.remove();
+    });
+  }
 
   // On phones tables show as cards: copy each column heading onto its cells.
   function labelTables(root) {
@@ -423,18 +436,15 @@
 
     const rows = summary.map((r) => `<tr>
       <td>${person(people[r.staff_id] || { id: r.staff_id, full_name: r.full_name }, r.job_title)}</td>
-      <td class="num">${r.tasks_done} / ${r.tasks_total}</td>
-      <td>${progressBar(r.avg_progress)}</td>
-      <td class="num">${r.days_present}${r.leave_days ? ` <span class="pill blue">${r.leave_days}d leave</span>` : ""}</td>
-      <td class="num">${Number(r.hours_logged)}</td>
-      <td class="num">${r.sales_count}${r.pending_sales ? ` <span class="pill amber">+${r.pending_sales} pending</span>` : ""}</td>
-      <td class="num">${money(r.sales_total)}</td>
+      <td>${progressBar(r.avg_progress)}<div class="cell-sub">${r.tasks_done} of ${plural(r.tasks_total, "task")} done</div></td>
+      <td>${plural(r.days_present, "day")}${r.leave_days ? ` <span class="pill blue">${r.leave_days}d leave</span>` : ""}<div class="cell-sub">${Number(r.hours_logged)} hours logged</div></td>
+      <td class="num">${money(r.sales_total)}<div class="cell-sub">${plural(r.sales_count, "sale")}${r.pending_sales ? ` · <span class="txt-amber">${r.pending_sales} pending</span>` : ""}</div></td>
       <td class="num"><b>${money(r.commission)}</b></td>
     </tr>`);
     html += anns.map((a) => `<div class="alert info">📌 <b>${esc(a.title)}</b> · ${esc(a.body.slice(0, 120))}${a.body.length > 120 ? "…" : ""}<span class="spacer"></span><a class="btn sm" href="#/announcements">Open</a></div>`).join("");
     html += await splitCard();
     html += card("Staff progress", table(
-      `<th>Staff member</th><th class="num">Tasks done</th><th>Avg. progress</th><th class="num">Days present</th><th class="num">Hours logged</th><th class="num">Sales</th><th class="num">Sales value</th><th class="num">Commission</th>`,
+      `<th>Staff member</th><th>Tasks</th><th>Attendance</th><th class="num">Approved sales</th><th class="num">Commission</th>`,
       rows, "No active staff yet. New hires sign up on the login page, and you approve them under Staff."));
 
     const top = [...summary].filter((r) => Number(r.sales_total) > 0).sort((a, b) => b.sales_total - a.sales_total).slice(0, 5);
@@ -464,7 +474,7 @@
     const open = tasks.filter((t) => t.status !== "done");
     html += `<div class="grid-2">
       ${card("My tasks this month", table(`<th>Task</th><th>Due</th><th>Progress</th>`,
-        open.map((t) => `<tr><td><b>${esc(t.title)}</b> ${statusPill(PRIORITY, t.priority)}</td><td>${fmtDate(t.due_date)}</td><td>${progressBar(t.progress)}</td></tr>`),
+        open.map((t) => `<tr><td><b>${esc(t.title)}</b> ${statusPill(PRIORITY, t.priority)}</td><td class="nowrap">${fmtDate(t.due_date)}</td><td>${progressBar(t.progress)}</td></tr>`),
         tasks.length ? "All tasks for this month are done. Great work!" : "No tasks assigned for this month."), `<a class="btn sm" href="#/tasks">Open tasks</a>`)}
       ${card("Quick actions", `<div class="card-body toolbar">
         <a class="btn primary" href="#/logs" data-act="log">+ Log today's work</a>
@@ -486,18 +496,17 @@
       .filter((p) => !filter || p.status === filter)
       .sort((a, b) => (a.status === "pending" ? -1 : 0) - (b.status === "pending" ? -1 : 0) || (a.full_name || "").localeCompare(b.full_name || ""));
     const rows = list.map((p) => `<tr>
-      <td>${person(p, p.email)}</td>
+      <td>${person(p, p.phone ? `${p.email} · ${p.phone}` : p.email)}</td>
       <td>${esc(p.position)}</td>
       <td>${p.role === "admin" ? pill("Admin", "blue") : pill("Staff", "gray")}</td>
       <td>${statusPill(USER_STATUS, p.status)}</td>
       <td class="num">${p.role === "admin" ? `${Number(p.share_percent)}% share` : Number(p.commission_rate) + "% comm."}</td>
-      <td>${esc(p.phone || "—")}</td>
-      <td>${fmtDate(p.joined_on)}</td>
+      <td style="white-space:nowrap">${fmtDate(p.joined_on)}</td>
       <td class="actions">${p.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${p.id}">Approve</button>` : ""}${p.role === "staff" && p.status !== "pending" ? `<button class="btn sm" data-act="report" data-id="${p.id}">Report</button>` : ""}${p.role === "staff" ? `<button class="btn sm" data-act="password" data-id="${p.id}">Password</button>` : ""}<button class="btn sm" data-act="edit" data-id="${p.id}">Edit</button></td>
     </tr>`);
     el.innerHTML = `<div class="toolbar" style="margin-bottom:12px"><label class="month-picker">Report month <input type="month" id="report-month" value="${period.slice(0, 7)}" /></label></div><div class="alert info"><b>+ Add staff</b> creates a login (email and starting password) for a new team member. Give them the details; they can change the password later. <b>Report</b> prints a person's full monthly report for the month you pick.</div>` +
       card(`Team members (${list.length})`, table(
-        `<th>Name</th><th>Position</th><th>Role</th><th>Status</th><th class="num">Commission / share</th><th>Phone</th><th>Joined</th><th></th>`,
+        `<th>Name</th><th>Position</th><th>Role</th><th>Status</th><th class="num">Pay rate</th><th>Joined</th><th></th>`,
         rows, "No one matches this filter."),
         `<select id="staff-filter" style="width:auto">${[["", "All statuses"], ["pending", "Awaiting approval"], ["active", "Active"], ["inactive", "Inactive"]].map(([v, l]) => `<option value="${v}" ${v === filter ? "selected" : ""}>${l}</option>`).join("")}</select><button class="btn primary" data-act="add">+ Add staff</button>`) +
       card("Job roles", table(
@@ -655,7 +664,7 @@
       <td><b>${esc(t.title)}</b>${t.description ? `<div class="muted" style="font-size:12.5px;max-width:380px">${esc(t.description)}</div>` : ""}</td>
       ${isAdmin() ? `<td>${person(people[t.assigned_to])}</td>` : ""}
       <td>${statusPill(PRIORITY, t.priority)}</td>
-      <td>${overdue(t) ? `<span class="pill red">Overdue · ${fmtDate(t.due_date)}</span>` : fmtDate(t.due_date)}</td>
+      <td class="nowrap">${fmtDate(t.due_date)}${overdue(t) ? `<div><span class="pill red">Overdue</span></div>` : ""}</td>
       <td>${statusPill(TASK_STATUS, t.status)}</td>
       <td>${progressBar(t.progress)}</td>
       <td class="actions"><button class="btn sm" data-act="${isAdmin() ? "edit" : "update"}" data-id="${t.id}">${isAdmin() ? "Edit" : "Update"}</button></td>
@@ -790,8 +799,7 @@
     const rows = sales.map((s) => `<tr>
       <td style="white-space:nowrap">${fmtDate(s.sale_date)}</td>
       ${isAdmin() ? `<td>${person(people[s.staff_id])}</td>` : ""}
-      <td><b>${esc(s.client_name)}</b>${s.client_contact ? `<div class="muted" style="font-size:12px">${esc(s.client_contact)}</div>` : ""}</td>
-      <td>${esc(s.product)}</td>
+      <td><b>${esc(s.client_name)}</b><div class="cell-sub">${esc(s.product)}${s.client_contact ? ` · ${esc(s.client_contact)}` : ""}</div></td>
       <td class="num">${money(s.amount)}</td>
       <td class="num">${money(s.commission_amount)}<div class="muted" style="font-size:12px">${Number(s.commission_rate)}%</div></td>
       <td>${statusPill(SALE_STATUS, s.status)}${s.review_note ? `<div class="muted" style="font-size:12px">${esc(s.review_note)}</div>` : ""}</td>
@@ -810,7 +818,7 @@
         ${kpi(isAdmin() ? "Commission payable" : "My commission", money(total(approved, "commission_amount")), "", "amber")}
         ${kpi("Awaiting approval", sales.filter((s) => s.status === "pending").length, money(total(sales.filter((s) => s.status === "pending"), "amount")))}
       </div>` +
-      card("Sales", table(`<th>Date</th>${isAdmin() ? "<th>Sold by</th>" : ""}<th>Client</th><th>Product / system</th><th class="num">Amount</th><th class="num">Commission</th><th>Status</th><th></th>`,
+      card("Sales", table(`<th>Date</th>${isAdmin() ? "<th>Sold by</th>" : ""}<th>Client &amp; product</th><th class="num">Amount</th><th class="num">Commission</th><th>Status</th><th></th>`,
         rows, "No sales recorded for this month."), `<div class="toolbar">${tools}</div>`);
 
     $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.value; route(); }));
@@ -902,17 +910,13 @@
 
     const rows = pays.map((p) => `<tr>
       <td>${person(people[p.staff_id], people[p.staff_id]?.bank_account ? `${people[p.staff_id].bank_name || ""} ${people[p.staff_id].bank_account}` : "No bank details")}</td>
-      <td>${payType(p)}</td>
-      <td class="num">${p.sales_count}</td>
-      <td class="num">${money(p.sales_total)}</td>
-      <td class="num">${money(earned(p))}</td>
-      <td class="num">${Number(p.bonus) ? money(p.bonus) : "—"}</td>
-      <td class="num">${Number(p.deductions) ? "−" + money(p.deductions) : "—"}</td>
+      <td class="num">${money(earned(p))}<div class="cell-sub">${p.pay_type === "share" ? `Partner ${Number(p.share_percent)}% of` : `Commission on`} ${money(p.sales_total)} · ${plural(p.sales_count, "sale")}</div></td>
+      <td class="num">${Number(p.bonus) ? `<div class="txt-green">+${money(p.bonus)}</div>` : ""}${Number(p.deductions) ? `<div class="txt-red">−${money(p.deductions)}</div>` : ""}${!Number(p.bonus) && !Number(p.deductions) ? "—" : ""}</td>
       <td class="num"><b>${money(p.net_amount)}</b></td>
       <td>${statusPill(PAY_STATUS, p.status)}${p.status === "paid" ? `<div class="muted" style="font-size:12px">${fmtDate(p.paid_on)}${p.reference ? " · " + esc(p.reference) : ""}</div>` : ""}</td>
       <td class="actions">${p.status === "pending" ? `<button class="btn sm success" data-act="pay" data-id="${p.id}">Mark paid</button>` : ""}<button class="btn sm" data-act="edit" data-id="${p.id}">Edit</button><button class="btn sm" data-act="slip" data-id="${p.id}">Payslip</button></td>
     </tr>`);
-    const foot = pays.length ? `<tfoot><tr><td>Total</td><td></td><td></td><td></td><td class="num">${money(tot("commission_total") + tot("share_amount"))}</td><td class="num">${money(tot("bonus"))}</td><td class="num">−${money(tot("deductions"))}</td><td class="num">${money(tot("net_amount"))}</td><td colspan="2"></td></tr></tfoot>` : "";
+    const foot = pays.length ? `<tfoot><tr><td>Total</td><td class="num">${money(tot("commission_total") + tot("share_amount"))}</td><td class="num">${tot("bonus") ? `<div class="txt-green">+${money(tot("bonus"))}</div>` : ""}${tot("deductions") ? `<div class="txt-red">−${money(tot("deductions"))}</div>` : ""}${!tot("bonus") && !tot("deductions") ? "—" : ""}</td><td class="num">${money(tot("net_amount"))}</td><td colspan="2"></td></tr></tfoot>` : "";
 
     el.innerHTML =
       (pending.length ? `<div class="alert"><b>${pending.length}</b> sale${pending.length > 1 ? "s" : ""} for this month ${pending.length > 1 ? "are" : "is"} still pending. Approve ${pending.length > 1 ? "them" : "it"} before calculating payroll so the commission is included.<span class="spacer"></span><a class="btn sm" href="#/sales">Review sales</a></div>` : "") +
@@ -922,7 +926,7 @@
         ${kpi("Still to pay", money(pays.filter((p) => p.status === "pending").reduce((a, p) => a + Number(p.net_amount), 0)), `${plural(pays.length - paid.length, "payment")}`, "amber")}
       </div>` + split +
       card(`Payroll · ${monthLabel(period)}`, table(
-        `<th>Name</th><th>Type</th><th class="num">Sales</th><th class="num">Sales value</th><th class="num">Commission / share</th><th class="num">Bonus</th><th class="num">Deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
+        `<th>Name</th><th class="num">Share / commission</th><th class="num">Bonus / deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
         rows, "No payroll yet for this month. Click “Calculate payroll” to build it from approved sales.", foot),
         `<div class="toolbar">${pays.length ? `<button class="btn" data-act="csv">Export CSV</button>` : ""}<button class="btn primary" data-act="calc">${pays.length ? "Recalculate payroll" : "Calculate payroll"}</button></div>`) +
       `<p class="muted">Payroll is calculated from <b>approved</b> sales in the month. Each partner gets their share of <b>all</b> approved sales. Each sales assistant gets their commission on their <b>own</b> sales, paid out of the company's part. Recalculating updates unpaid rows only. Rows marked <b>Paid</b> are locked, and so are their sales.</p>`;
@@ -944,7 +948,6 @@
   };
 
   const earned = (p) => Number(p.commission_total) + Number(p.share_amount || 0);
-  const payType = (p) => p.pay_type === "share" ? pill(`Partner ${Number(p.share_percent)}%`, "blue") : pill(`Commission ${Number(people[p.staff_id]?.commission_rate ?? 5)}%`, "gray");
 
   function markPaid(p) {
     const who = people[p.staff_id];
