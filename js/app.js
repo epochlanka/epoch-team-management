@@ -165,7 +165,10 @@
 
   $$("[data-auth]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); showAuth(a.dataset.auth); }));
   $("#auth-message-btn").addEventListener("click", () => sb.auth.signOut());
-  $("#logout").addEventListener("click", () => sb.auth.signOut());
+  $("#logout").addEventListener("click", async () => {
+    await unlinkThisDevice().catch(() => {});  // stop sending this person's notifications to this phone
+    sb.auth.signOut();
+  });
 
   async function withBusy(form, fn) {
     const btn = form.querySelector("button[type=submit]");
@@ -209,6 +212,8 @@
     renderShell();
     route();
     loadNotifications();
+    syncPush();
+    openNotificationFromURL();
     if (recovering) { recovering = false; changePassword(true); }
   }
 
@@ -334,6 +339,7 @@
     try {
       await VIEWS[view](content);
       labelTables(content);
+      if (view === "dashboard") pushPrompt(content);
     } catch (err) {
       console.error(err);
       content.innerHTML = `<div class="card"><div class="empty">Something went wrong loading this page.<br><small>${esc(err.message || err)}</small></div></div>`;
@@ -1337,6 +1343,7 @@
     notifs = data || [];
     const unread = notifs.filter((n) => !n.read_at).length;
     $$(".bell-count").forEach((b) => { b.textContent = unread > 9 ? "9+" : unread; b.classList.toggle("hidden", !unread); });
+    if (navigator.setAppBadge) (unread ? navigator.setAppBadge(unread) : navigator.clearAppBadge()).catch(() => {});
     renderNotifPanel();
   }
   function renderNotifPanel() {
@@ -1363,6 +1370,113 @@
   setInterval(loadNotifications, 60000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadNotifications(); refreshBadges(); } });
 
+  // ---------- Phone notifications (Web Push) ----------
+  const PUSH_FN = CFG.supabaseUrl + "/functions/v1/send-push";
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const swReady = "serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")
+    ? navigator.serviceWorker.register("sw.js").catch((e) => { console.warn("Service worker not registered", e); return null; })
+    : Promise.resolve(null);
+
+  async function currentSub() {
+    const reg = await swReady;
+    return reg ? reg.pushManager.getSubscription() : null;
+  }
+  // "on" | "off" | "denied" | "ios-install" | "unsupported"
+  async function pushState() {
+    if (isIOS && !isInstalled()) return "ios-install";
+    if (!pushSupported() || !(await swReady)) return "unsupported";
+    if (Notification.permission === "denied") return "denied";
+    return Notification.permission === "granted" && (await currentSub()) ? "on" : "off";
+  }
+  const b64ToBytes = (b64) => {
+    const s = atob((b64 + "=".repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(s, (c) => c.charCodeAt(0));
+  };
+  async function saveSub(sub) {
+    const j = sub.toJSON();
+    const { error } = await sb.rpc("save_push_subscription", { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_user_agent: navigator.userAgent });
+    if (error) throw error;
+  }
+  async function enablePush() {
+    const state = await pushState();
+    if (state === "ios-install") return iosHelp();
+    if (state === "unsupported") return toast("This browser can't show notifications. On Android use Chrome; on iPhone add the app to your Home Screen first.", true);
+    if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
+      return toast("Notifications are blocked. Allow them in your phone's settings for this app.", true);
+    }
+    try {
+      const reg = await swReady;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        const { publicKey } = await (await fetch(PUSH_FN)).json();
+        sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+      }
+      await saveSub(sub);
+      toast("Notifications are on for this device");
+      return true;
+    } catch (err) {
+      console.error(err);
+      toast("Couldn't turn on notifications: " + (err.message || err), true);
+    }
+  }
+  async function disablePush() {
+    const sub = await currentSub();
+    if (sub) { await sb.rpc("remove_push_subscription", { p_endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    toast("Notifications are off for this device");
+  }
+  async function unlinkThisDevice() {
+    const sub = await currentSub();
+    if (sub) await sb.rpc("remove_push_subscription", { p_endpoint: sub.endpoint });
+  }
+  // After sign-in: make sure this device sends to whoever is signed in now
+  async function syncPush() {
+    try { if ((await pushState()) === "on") await saveSub(await currentSub()); } catch (e) { console.warn(e); }
+  }
+  function iosHelp() {
+    openForm({
+      title: "Notifications on iPhone", submit: "OK",
+      fields: [{ type: "note", html: `iPhone shows notifications only for apps on the Home Screen:
+        <ol style="margin:8px 0 0 18px;padding:0;line-height:1.7"><li>Open this page in <b>Safari</b></li><li>Tap <b>Share</b> (the square with an arrow)</li><li>Tap <b>Add to Home Screen</b></li><li>Open <b>EPOCH Team</b> from the Home Screen and tap <b>Turn on</b> again</li></ol>` }],
+      onSubmit: async () => {},
+    });
+  }
+
+  // Dashboard invitation (until turned on or dismissed on this device)
+  async function pushPrompt(el) {
+    const state = await pushState();
+    if (!["off", "ios-install"].includes(state) || localStorage.getItem("epoch-push-dismissed")) return;
+    if (!el.isConnected || $("#push-prompt", el)) return;
+    const box = document.createElement("div");
+    box.id = "push-prompt";
+    box.className = "alert info push-prompt";
+    box.innerHTML = `<div><b>Get notifications on this ${/android|iphone|ipad/i.test(navigator.userAgent) ? "phone" : "device"}</b><div>${isAdmin() ? "New sales, leave requests and sign-ups" : "New tasks, sale and leave decisions, payments and announcements"} will pop up even when the app is closed.</div></div>
+      <div class="push-actions"><button class="btn sm primary" data-push="on">Turn on</button><button class="btn sm" data-push="later">Not now</button></div>`;
+    el.prepend(box);
+    box.querySelector("[data-push=on]").onclick = async () => { if (await enablePush()) box.remove(); };
+    box.querySelector("[data-push=later]").onclick = () => { localStorage.setItem("epoch-push-dismissed", "1"); box.remove(); };
+  }
+
+  // Tapping a notification
+  function openNotification(id, link) {
+    if (id) sb.from("notifications").update({ read_at: new Date().toISOString() }).eq("id", id).is("read_at", null).then(() => loadNotifications());
+    if (link) { if (location.hash === link) route(); else location.hash = link; }
+  }
+  function openNotificationFromURL() {
+    const n = new URLSearchParams(location.search).get("n");
+    if (!n) return;
+    history.replaceState(null, "", location.pathname + location.hash);
+    openNotification(n, null);
+  }
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (!me) return;
+      if (e.data?.type === "push") { loadNotifications(); refreshBadges(); }
+      if (e.data?.type === "open") openNotification(e.data.id, e.data.link);
+    });
+  }
+
   // ---------- Profile ----------
   VIEWS.profile = async (el) => {
     el.innerHTML = `<div class="grid-2">
@@ -1381,7 +1495,9 @@
         <p><b>Joined:</b> ${fmtDate(me.joined_on)}</p>
         <button class="btn" data-act="pw">Change password</button>
       </div>`)}
+      ${card("Notifications on this device", `<div class="card-body" id="push-card"><p class="muted">Checking…</p></div>`)}
     </div>`;
+    renderPushCard();
     $("#profile-form").onsubmit = async (e) => {
       e.preventDefault();
       const d = readForm(e.target);
@@ -1390,6 +1506,32 @@
     };
     bindActions(el, { pw: () => changePassword() });
   };
+
+  async function renderPushCard() {
+    const box = $("#push-card");
+    if (!box) return;
+    const state = await pushState();
+    const text = {
+      on: "<b class=\"green\">On.</b> You'll get a notification on this device for new tasks, approvals, payments and announcements, even when the app is closed.",
+      off: "<b>Off.</b> Turn on to get notifications on this device even when the app is closed.",
+      denied: "<b class=\"red\">Blocked.</b> Notifications are blocked for this app. Allow them in your phone's settings (Settings → Apps → Chrome/EPOCH Team → Notifications), then come back here.",
+      "ios-install": "On iPhone, notifications work only after you add the app to your Home Screen.",
+      unsupported: "This browser can't show notifications. On Android use Chrome; on iPhone add the app to your Home Screen.",
+    }[state];
+    box.innerHTML = `<p>${text}</p><div class="push-actions">
+      ${state === "off" ? `<button class="btn primary" data-push="on">Turn on</button>` : ""}
+      ${state === "ios-install" ? `<button class="btn primary" data-push="ios">How to</button>` : ""}
+      ${state === "on" ? `<button class="btn" data-push="test">Send a test</button><button class="btn" data-push="off">Turn off</button>` : ""}
+    </div>`;
+    const act = (k, fn) => { const b = box.querySelector(`[data-push=${k}]`); if (b) b.onclick = async () => { b.disabled = true; try { await fn(); } finally { renderPushCard(); } }; };
+    act("on", enablePush);
+    act("off", disablePush);
+    act("ios", iosHelp);
+    act("test", async () => {
+      await q(sb.rpc("send_test_notification"));
+      toast("Test sent. It should pop up in a few seconds.");
+    });
+  }
 
   function changePassword(fromReset = false) {
     openForm({

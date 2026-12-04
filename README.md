@@ -20,6 +20,7 @@ A web app (HTML, CSS and JavaScript) with a PostgreSQL database on Supabase. It 
 | **Payroll** | Calculate monthly commission, add bonus or deductions, mark paid, payslips, **export CSV** | View and print payslips |
 | **Documents** | Upload and view any staff member's files | Upload and view own files (contract, NIC, CV…) |
 | **Notifications** 🔔 | New sign-ups, sales, leave requests, completed tasks | New tasks, sale or leave decisions, payments, announcements |
+| **Phone notifications** 📱 | Pop-up notifications on the phone (or computer) even when the app is closed. Turn on from the dashboard or **My Profile → Notifications on this device** (with a **Send a test** button) | Same |
 | **Activity log** | Who changed what, and when | — |
 
 All the rules are enforced in the database, not just in the screens. For example:
@@ -52,10 +53,13 @@ The split is done on each month's **approved sales**:
 2. `database/002_full_features.sql`: attendance, leave, announcements, notifications, documents
 3. `database/003_partner_shares.sql`: partner shares (20% each), company split, payroll for partners
 4. `database/004_job_roles_admin_accounts.sql`: job roles; accounts created by admins are active straight away
+5. `database/005_push_notifications.sql`: phone push notifications (devices table, trigger that calls `send-push`)
 
-Server function: `supabase/functions/admin-users` (deployed as `admin-users`). It creates, removes and restores logins and sets passwords, and only works for active admins.
+Server functions (in `supabase/functions/`):
+- `send-push`: sends each new notification to the person's phones. Its keys are created on first use and kept in Supabase Vault.
+- `admin-users`: It creates, removes and restores logins and sets passwords, and only works for active admins.
 
-All four have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
+All five have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
 
 **Add another admin** (SQL Editor):
 ```sql
@@ -80,5 +84,6 @@ insert into public.admin_emails (email) values ('ravindu@example.com');
 - `js/config.js`: Supabase connection settings (publishable key only)
 - `images/`: logo, tab icon and home-screen icons
 - `manifest.webmanifest`: lets phones install it as an app
+- `sw.js`: shows push notifications on the phone
 - `database/`: SQL files
 - `old-local-version/`: the first browser-only version (can be deleted)

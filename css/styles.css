@@ -391,3 +391,15 @@ table.split .indent { padding-left: 18px; display: inline-block; }
   table, thead, tbody, tfoot, tr, td { display: revert !important; }
   td::before { display: none !important; }
 }
+
+/* Phone notifications */
+b.green { color: var(--green); }
+b.red { color: var(--red); }
+.push-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.push-prompt { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; }
+.push-prompt > div:first-child > div { margin-top: 2px; }
+@media (max-width: 860px) {
+  .push-prompt { display: block; }
+  .push-prompt .push-actions { margin-top: 10px; }
+  .push-prompt .push-actions .btn { flex: 1; }
+}
