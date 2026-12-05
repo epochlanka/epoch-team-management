@@ -27,6 +27,10 @@ jobs:
         run: |
           mkdir -p _site
           cp -r index.html manifest.webmanifest sw.js css js images _site/
+          # Version stamp: a reload always fetches the newest css/js, and open apps notice the update
+          V="${GITHUB_SHA::7}-$(date +%s)"
+          sed -i "s/__VERSION__/$V/g" _site/index.html
+          echo "{\"version\":\"$V\"}" > _site/version.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

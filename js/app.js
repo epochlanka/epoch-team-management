@@ -22,7 +22,9 @@
   const COLORS = ["#2f5bea", "#12a150", "#c27803", "#9b3fd1", "#d6336c", "#0b8fa8", "#5c7cfa", "#e8590c"];
   const colorFor = (id = "") => COLORS[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
   const initials = (n) => (n || "?").trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
-  const avatar = (p) => `<span class="avatar" style="background:${colorFor(p?.id)}">${esc(initials(p?.full_name || p?.email))}</span>`;
+  const avatar = (p) => p?.avatar_url
+    ? `<img class="avatar" src="${esc(p.avatar_url)}" alt="" loading="lazy" />`
+    : `<span class="avatar" style="background:${colorFor(p?.id)}">${esc(initials(p?.full_name || p?.email))}</span>`;
   const person = (p, sub) => p
     ? `<div class="person">${avatar(p)}<div><div>${esc(p.full_name || p.email)}</div>${sub !== undefined ? `<div class="sub">${esc(sub)}</div>` : ""}</div></div>`
     : `<span class="muted">Unassigned</span>`;
@@ -197,7 +199,7 @@
     // Defer: Supabase recommends not awaiting other calls inside this callback.
     setTimeout(() => {
       if (event === "PASSWORD_RECOVERY") recovering = true;
-      if (event === "SIGNED_OUT" || !session) { me = null; people = {}; showAuth("login"); return; }
+      if (event === "SIGNED_OUT" || !session) { stopLive(); me = null; people = {}; showAuth("login"); return; }
       if (["INITIAL_SESSION", "SIGNED_IN", "PASSWORD_RECOVERY"].includes(event) && me?.id !== session.user.id) boot(session);
     }, 0);
   });
@@ -213,6 +215,7 @@
     route();
     loadNotifications();
     syncPush();
+    startLive();
     openNotificationFromURL();
     if (recovering) { recovering = false; changePassword(true); }
   }
@@ -1373,9 +1376,49 @@
   setInterval(loadNotifications, 60000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadNotifications(); refreshBadges(); } });
 
+  // ---------- New versions ----------
+  // Each publish stamps a version into index.html and version.json. When a newer one is online,
+  // the app loads it: straight away when you come back to the app, or with a "Reload" bar.
+  const APP_VERSION = document.querySelector('meta[name="app-version"]')?.content || "";
+  (() => {  // drop the ?v= used to fetch a fresh copy
+    const u = new URL(location.href);
+    if (u.searchParams.has("v")) { u.searchParams.delete("v"); history.replaceState(null, "", u.pathname + u.search + u.hash); }
+  })();
+  function loadVersion(v) { location.replace(location.pathname + "?v=" + encodeURIComponent(v) + location.hash); }
+  async function checkVersion(comingBack) {
+    if (!APP_VERSION || APP_VERSION.startsWith("__")) return;  // local copy, not published
+    try {
+      const r = await fetch("version.json?t=" + Date.now(), { cache: "no-store" });
+      if (!r.ok) return;
+      const { version } = await r.json();
+      if (!version || version === APP_VERSION) return;
+      if (comingBack && !modal.open) return loadVersion(version);
+      if ($("#update-bar")) return;
+      const bar = document.createElement("div");
+      bar.id = "update-bar";
+      bar.innerHTML = `<span>A new version of the app is ready.</span><button class="btn sm primary">Reload</button>`;
+      bar.querySelector("button").onclick = () => loadVersion(version);
+      document.body.append(bar);
+    } catch (_) {}
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkVersion(true); });
+  setInterval(() => { if (!document.hidden) checkVersion(false); }, 5 * 60 * 1000);
+  checkVersion(false);
+
   // ---------- Phone notifications (Web Push) ----------
   const PUSH_FN = CFG.supabaseUrl + "/functions/v1/send-push";
-  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const UA = navigator.userAgent;
+  const isIOS = /iphone|ipad|ipod/i.test(UA) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  // iPhone web push needs iOS 16.4+
+  const iosTooOld = (() => {
+    const m = UA.match(/OS (\d+)_(\d+)/);
+    if (!isIOS || !m) return false;
+    const major = +m[1], minor = +m[2];
+    return major < 16 || (major === 16 && minor < 4);
+  })();
+  // Browsers built into WhatsApp, Facebook, Instagram etc. can't receive notifications
+  const inAppBrowser = /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|Snapchat|TikTok|; wv\)/i.test(UA);
+  let pushIsOn = false;
   const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
   const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
   const swReady = "serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")
@@ -1386,12 +1429,17 @@
     const reg = await swReady;
     return reg ? reg.pushManager.getSubscription() : null;
   }
-  // "on" | "off" | "denied" | "ios-install" | "unsupported"
+  // "on" | "off" | "denied" | "in-app" | "ios-old" | "ios-install" | "unsupported"
   async function pushState() {
-    if (isIOS && !isInstalled()) return "ios-install";
-    if (!pushSupported() || !(await swReady)) return "unsupported";
-    if (Notification.permission === "denied") return "denied";
-    return Notification.permission === "granted" && (await currentSub()) ? "on" : "off";
+    let st;
+    if (inAppBrowser) st = "in-app";
+    else if (iosTooOld) st = "ios-old";
+    else if (isIOS && !isInstalled()) st = "ios-install";
+    else if (!pushSupported() || !(await swReady)) st = "unsupported";
+    else if (Notification.permission === "denied") st = "denied";
+    else st = Notification.permission === "granted" && (await currentSub()) ? "on" : "off";
+    pushIsOn = st === "on";
+    return st;
   }
   const b64ToBytes = (b64) => {
     const s = atob((b64 + "=".repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
@@ -1405,7 +1453,9 @@
   async function enablePush() {
     const state = await pushState();
     if (state === "ios-install") return iosHelp();
-    if (state === "unsupported") return toast("This browser can't show notifications. On Android use Chrome; on iPhone add the app to your Home Screen first.", true);
+    if (state === "in-app") return inAppHelp();
+    if (state === "ios-old") return toast("This iPhone needs iOS 16.4 or newer for pop-up notifications. You'll still get alerts inside the app.", true);
+    if (state === "unsupported") return toast("This browser can't show pop-up notifications. On Android use Chrome; on iPhone add the app to your Home Screen. You'll still get alerts inside the app.", true);
     if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
       return toast("Notifications are blocked. Allow them in your phone's settings for this app.", true);
     }
@@ -1417,6 +1467,7 @@
         sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
       }
       await saveSub(sub);
+      pushIsOn = true;
       toast("Notifications are on for this device");
       return true;
     } catch (err) {
@@ -1433,9 +1484,49 @@
     const sub = await currentSub();
     if (sub) await sb.rpc("remove_push_subscription", { p_endpoint: sub.endpoint });
   }
-  // After sign-in: make sure this device sends to whoever is signed in now
+  // After sign-in: make sure this device sends to whoever is signed in now.
+  // If the phone dropped its push registration (it happens), quietly make a new one.
   async function syncPush() {
-    try { if ((await pushState()) === "on") await saveSub(await currentSub()); } catch (e) { console.warn(e); }
+    try {
+      const st = await pushState();
+      if (st === "on") return saveSub(await currentSub());
+      if (st === "off" && Notification.permission === "granted") {
+        const reg = await swReady;
+        const { publicKey } = await (await fetch(PUSH_FN)).json();
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+        await saveSub(sub);
+        pushIsOn = true;
+      }
+    } catch (e) { console.warn(e); }
+  }
+  function inAppHelp() {
+    openForm({
+      title: "Open in your phone's browser", submit: "OK",
+      fields: [{ type: "note", html: `This page is open inside another app (like WhatsApp or Facebook), which can't show notifications.
+        <ol style="margin:8px 0 0 18px;padding:0;line-height:1.7"><li>Tap the <b>⋮</b> or <b>…</b> menu at the top</li><li>Choose <b>Open in Chrome</b> (Android) or <b>Open in Safari</b> (iPhone)</li><li>Sign in and tap <b>Turn on</b> there</li></ol>` }],
+      onSubmit: async () => {},
+    });
+  }
+
+  // ---------- Live alerts (any phone or browser, while the app is open) ----------
+  let liveChannel = null;
+  function startLive() {
+    stopLive();
+    if (!sb.channel) return;
+    liveChannel = sb.channel("notifications-" + me.id)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${me.id}` }, (payload) => {
+        loadNotifications(); refreshBadges();
+        const n = payload.new || {};
+        // A phone with push turned on already shows a pop-up; otherwise alert inside the app
+        if (document.visibilityState === "visible" && !pushIsOn) {
+          toast(`🔔 ${n.title || "New notification"}${n.body ? " · " + n.body : ""}`);
+          try { navigator.vibrate?.(200); } catch (_) {}
+        }
+      })
+      .subscribe();
+  }
+  function stopLive() {
+    if (liveChannel) { sb.removeChannel(liveChannel); liveChannel = null; }
   }
   function iosHelp() {
     openForm({
@@ -1449,7 +1540,7 @@
   // Dashboard invitation (until turned on or dismissed on this device)
   async function pushPrompt(el) {
     const state = await pushState();
-    if (!["off", "ios-install"].includes(state) || localStorage.getItem("epoch-push-dismissed")) return;
+    if (!["off", "ios-install", "in-app"].includes(state) || localStorage.getItem("epoch-push-dismissed")) return;
     if (!el.isConnected || $("#push-prompt", el)) return;
     const box = document.createElement("div");
     box.id = "push-prompt";
@@ -1457,6 +1548,7 @@
     box.innerHTML = `<div><b>Get notifications on this ${/android|iphone|ipad/i.test(navigator.userAgent) ? "phone" : "device"}</b><div>${isAdmin() ? "New sales, leave requests and sign-ups" : "New tasks, sale and leave decisions, payments and announcements"} will pop up even when the app is closed.</div></div>
       <div class="push-actions"><button class="btn sm primary" data-push="on">Turn on</button><button class="btn sm" data-push="later">Not now</button></div>`;
     el.prepend(box);
+    if (state === "in-app") box.querySelector("[data-push=on]").textContent = "How to";
     box.querySelector("[data-push=on]").onclick = async () => { if (await enablePush()) box.remove(); };
     box.querySelector("[data-push=later]").onclick = () => { localStorage.setItem("epoch-push-dismissed", "1"); box.remove(); };
   }
@@ -1477,13 +1569,22 @@
       if (!me) return;
       if (e.data?.type === "push") { loadNotifications(); refreshBadges(); }
       if (e.data?.type === "open") openNotification(e.data.id, e.data.link);
+      if (e.data?.type === "resync") syncPush();
     });
   }
 
   // ---------- Profile ----------
   VIEWS.profile = async (el) => {
     el.innerHTML = `<div class="grid-2">
-      ${card("Personal details", `<form id="profile-form" class="card-body modal-body" style="padding:20px;max-height:none">
+      ${card("Personal details", `<div class="photo-row">
+        <div class="photo-big">${avatar(me)}</div>
+        <div><b>Profile photo</b><div class="muted" style="font-size:13px">Shown to your team next to your name.</div>
+          <div class="push-actions" style="margin-top:8px">
+            <label class="btn sm primary photo-pick">${me.avatar_url ? "Change photo" : "Add photo"}<input type="file" id="photo-input" accept="image/*" hidden /></label>
+            ${me.avatar_url ? `<button class="btn sm" type="button" id="photo-remove">Remove</button>` : ""}
+          </div></div>
+      </div>
+      <form id="profile-form" class="card-body modal-body" style="padding:20px;max-height:none">
         <label class="full">Email<input value="${esc(me.email)}" disabled /></label>
         <label>Full name<input name="full_name" value="${esc(me.full_name)}" required /></label>
         <label>Phone<input name="phone" value="${esc(me.phone)}" /></label>
@@ -1501,6 +1602,18 @@
       ${card("Notifications on this device", `<div class="card-body" id="push-card"><p class="muted">Checking…</p></div>`)}
     </div>`;
     renderPushCard();
+    $("#photo-input").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const pick = $(".photo-pick");
+      pick.classList.add("disabled"); pick.firstChild.textContent = "Uploading…";
+      try { await setPhoto(file); } catch (err) { console.error(err); toast("Couldn't upload the photo: " + (err.message || err), true); }
+      route();
+    };
+    if ($("#photo-remove")) $("#photo-remove").onclick = async () => {
+      if (!confirm("Remove your profile photo?")) return;
+      await removePhoto(); route();
+    };
     $("#profile-form").onsubmit = async (e) => {
       e.preventDefault();
       const d = readForm(e.target);
@@ -1509,6 +1622,42 @@
     };
     bindActions(el, { pw: () => changePassword() });
   };
+
+  // ---------- Profile photo ----------
+  // Crops to a centred square and shrinks to 256×256 JPEG before upload (small and fast on phones)
+  async function squareJPEG(file, size = 256) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error("This file isn't a photo the browser can read. Try a JPG or PNG.")); i.src = url; });
+      const s = Math.min(img.naturalWidth, img.naturalHeight);
+      const c = document.createElement("canvas"); c.width = c.height = size;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, size, size);
+      ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
+      return await new Promise((ok, bad) => c.toBlob((b) => (b ? ok(b) : bad(new Error("Couldn't process the photo"))), "image/jpeg", 0.85));
+    } finally { URL.revokeObjectURL(url); }
+  }
+  const photoPath = (u) => u ? decodeURIComponent(u.split("/object/public/avatars/")[1] || "") : "";
+  async function setPhoto(file) {
+    if (!/^image\//.test(file.type || "image/")) throw new Error("Please choose a photo");
+    const blob = await squareJPEG(file);
+    const path = `${me.id}/${Date.now()}.jpg`;
+    const { error } = await sb.storage.from("avatars").upload(path, blob, { contentType: "image/jpeg", cacheControl: "31536000" });
+    if (error) throw error;
+    const url = sb.storage.from("avatars").getPublicUrl(path).data.publicUrl;
+    const old = photoPath(me.avatar_url);
+    await q(sb.from("profiles").update({ avatar_url: url }).eq("id", me.id));
+    if (old) sb.storage.from("avatars").remove([old]);
+    await loadPeople(); renderShell();
+    toast("Profile photo updated");
+  }
+  async function removePhoto() {
+    const old = photoPath(me.avatar_url);
+    await q(sb.from("profiles").update({ avatar_url: null }).eq("id", me.id));
+    if (old) await sb.storage.from("avatars").remove([old]);
+    await loadPeople(); renderShell();
+    toast("Profile photo removed");
+  }
 
   async function renderPushCard() {
     const box = $("#push-card");
@@ -1519,17 +1668,21 @@
       off: "<b>Off.</b> Turn on to get notifications on this device even when the app is closed.",
       denied: "<b class=\"red\">Blocked.</b> Notifications are blocked for this app. Allow them in your phone's settings (Settings → Apps → Chrome/EPOCH Team → Notifications), then come back here.",
       "ios-install": "On iPhone, notifications work only after you add the app to your Home Screen.",
-      unsupported: "This browser can't show notifications. On Android use Chrome; on iPhone add the app to your Home Screen.",
+      "in-app": "This page is open inside another app (like WhatsApp), which can't show notifications. Open it in Chrome or Safari.",
+      "ios-old": "This iPhone needs <b>iOS 16.4 or newer</b> for pop-up notifications (Settings → General → Software Update). Until then you'll get alerts inside the app while it's open.",
+      unsupported: "This browser can't show pop-up notifications. On Android use Chrome; on iPhone add the app to your Home Screen. You'll still get alerts inside the app while it's open.",
     }[state];
     box.innerHTML = `<p>${text}</p><div class="push-actions">
       ${state === "off" ? `<button class="btn primary" data-push="on">Turn on</button>` : ""}
       ${state === "ios-install" ? `<button class="btn primary" data-push="ios">How to</button>` : ""}
+      ${state === "in-app" ? `<button class="btn primary" data-push="inapp">How to</button>` : ""}
       ${state === "on" ? `<button class="btn" data-push="test">Send a test</button><button class="btn" data-push="off">Turn off</button>` : ""}
     </div>`;
     const act = (k, fn) => { const b = box.querySelector(`[data-push=${k}]`); if (b) b.onclick = async () => { b.disabled = true; try { await fn(); } finally { renderPushCard(); } }; };
     act("on", enablePush);
     act("off", disablePush);
     act("ios", iosHelp);
+    act("inapp", inAppHelp);
     act("test", async () => {
       await q(sb.rpc("send_test_notification"));
       toast("Test sent. It should pop up in a few seconds.");

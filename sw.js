@@ -21,6 +21,16 @@ self.addEventListener("push", (event) => {
   })());
 });
 
+// The phone replaced its push registration: make a new one and let the app save it
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    const key = event.oldSubscription && event.oldSubscription.options && event.oldSubscription.options.applicationServerKey;
+    if (key) { try { await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }); } catch (_) {} }
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    wins.forEach((w) => w.postMessage({ type: "resync" }));
+  })());
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const { id, link } = event.notification.data || {};

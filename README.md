@@ -20,6 +20,8 @@ A web app (HTML, CSS and JavaScript) with a PostgreSQL database on Supabase. It 
 | **Payroll** | Calculate monthly commission, add bonus or deductions, mark paid, payslips, **export CSV** | View and print payslips |
 | **Documents** | Upload and view any staff member's files | Upload and view own files (contract, NIC, CV…) |
 | **Notifications** 🔔 | New sign-ups, sales, leave requests, completed tasks | New tasks, sale or leave decisions, payments, announcements |
+| **Profile photos** | Add or change own photo (My Profile); shown next to names everywhere | Same |
+| **Live alerts** | New notifications pop up inside the app the moment they happen, on any phone or browser | Same |
 | **Phone notifications** 📱 | Pop-up notifications on the phone (or computer) even when the app is closed. Turn on from the dashboard or **My Profile → Notifications on this device** (with a **Send a test** button) | Same |
 | **Activity log** | Who changed what, and when | — |
 
@@ -54,17 +56,27 @@ The split is done on each month's **approved sales**:
 3. `database/003_partner_shares.sql`: partner shares (20% each), company split, payroll for partners
 4. `database/004_job_roles_admin_accounts.sql`: job roles; accounts created by admins are active straight away
 5. `database/005_push_notifications.sql`: phone push notifications (devices table, trigger that calls `send-push`)
+6. `database/006_profile_photos_live_alerts.sql`: profile photos (`avatars` bucket) and live in-app alerts
 
 Server functions (in `supabase/functions/`):
 - `send-push`: sends each new notification to the person's phones. Its keys are created on first use and kept in Supabase Vault.
 - `admin-users`: It creates, removes and restores logins and sets passwords, and only works for active admins.
 
-All five have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
+All six have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
 
 **Add another admin** (SQL Editor):
 ```sql
 insert into public.admin_emails (email) values ('ravindu@example.com');
 ```
+
+## Which phones get pop-up notifications
+
+| Phone | Pop-up notifications |
+|---|---|
+| Android: Chrome, Samsung Internet, Firefox, Edge | Yes |
+| iPhone with iOS 16.4 or newer | Yes, after **Share → Add to Home Screen** and opening it from there |
+| iPhone older than iOS 16.4 | No (Apple doesn't allow it); live alerts inside the app instead |
+| A link opened inside WhatsApp / Facebook / Instagram | No; the app shows how to open it in Chrome or Safari |
 
 ## Running it
 
@@ -74,6 +86,7 @@ insert into public.admin_emails (email) values ('ravindu@example.com');
   - add the same address under **Redirect URLs**.
 
   This makes password-reset emails open the app.
+- **Updates reach everyone automatically:** each publish stamps a version number into the page. Reloading always gets the newest version, and an open app switches to it by itself when someone comes back to it (or shows a **Reload** bar).
 - **Turn off self sign-up** (recommended): Supabase → **Authentication → Sign In / Providers** → switch off **Allow new users to sign up**. Admins can still add staff from the app.
 
 ## Files
