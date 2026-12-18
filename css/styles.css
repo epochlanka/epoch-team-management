@@ -576,3 +576,9 @@ body[data-view="chat"] #content { flex: 1; min-height: 0; width: 100%; }
   .chat-mentions { bottom: calc(62px + env(safe-area-inset-bottom)); }
   .chat-item { padding: 11px 10px; }
 }
+
+/* Client payment history inside a dialog */
+.mini-table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 13px; }
+.mini-table td { padding: 5px 6px; border-top: 1px solid rgba(31,63,158,.12); vertical-align: middle; }
+.mini-table td.num { text-align: right; white-space: nowrap; font-weight: 600; }
+.mini-table .icon-btn { font-size: 12px; padding: 2px 6px; color: var(--red); }

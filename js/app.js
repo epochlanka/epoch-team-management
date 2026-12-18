@@ -273,7 +273,7 @@
     admin: [
       ["Overview"], ["dashboard", "Dashboard", "▦"], ["announcements", "Announcements", "✱"], ["chat", "Team Chat", "✉"], ["staff", "Staff", "◉"],
       ["Work"], ["tasks", "Monthly Tasks", "✓"], ["logs", "Work Logs", "✎"], ["attendance", "Attendance", "◷"], ["leave", "Leave", "☂"],
-      ["Money"], ["sales", "Sales & Commission", "◆"], ["payroll", "Payroll", "₨"],
+      ["Money"], ["sales", "Sales & Commission", "◆"], ["owed", "Money Owed", "¤"], ["payroll", "Payroll", "₨"],
       ["System"], ["documents", "Documents", "▤"], ["activity", "Activity Log", "↺"], ["profile", "My Profile", "☺"],
     ],
     staff: [
@@ -289,6 +289,7 @@
     logs: ["Work Logs", "Daily updates of what everyone is working on"],
     sales: ["Sales & Commission", "Sales recorded by staff. Approved sales earn commission"],
     payroll: ["Payroll", "Partner shares and sales commission"],
+    owed: ["Money Owed", "What clients still have to pay, and payments received"],
     payments: ["My Payments", "Your monthly payslips"],
     activity: ["Activity Log", "Who changed what, and when"],
     profile: ["My Profile", "Your details and password"],
@@ -420,13 +421,14 @@
 
   async function adminDashboard(el) {
     const [from, to] = range();
-    const [summary, pending, logs, todayAtt, pendingLeave, anns] = await Promise.all([
+    const [summary, pending, logs, todayAtt, pendingLeave, anns, owedSales] = await Promise.all([
       q(sb.rpc("monthly_summary", { p_period: period })),
       q(sb.from("sales").select("id").eq("status", "pending")),
       q(sb.from("work_logs").select("*, task:tasks(title)").gte("log_date", from).lt("log_date", to).order("log_date", { ascending: false }).order("created_at", { ascending: false }).limit(8)),
       q(sb.from("attendance").select("staff_id").eq("work_date", todayISO())),
       q(sb.from("leave_requests").select("id").eq("status", "pending")),
       q(sb.from("announcements").select("*").eq("pinned", true).order("created_at", { ascending: false }).limit(2)),
+      q(sb.from("sales").select("id, amount, amount_received, balance, status").neq("status", "rejected").gt("balance", 0)),
     ]);
     const sum = (k) => summary.reduce((a, r) => a + Number(r[k] || 0), 0);
     const tasksTotal = sum("tasks_total"), tasksDone = sum("tasks_done");
@@ -435,6 +437,8 @@
     let html = "";
     if (pendingStaff.length) html += `<div class="alert"><b>${pendingStaff.length}</b> new staff account${pendingStaff.length > 1 ? "s are" : " is"} waiting for approval.<span class="spacer"></span><a class="btn sm" href="#/staff">Review</a></div>`;
     if (pendingLeave.length) html += `<div class="alert"><b>${pendingLeave.length}</b> leave request${pendingLeave.length > 1 ? "s are" : " is"} waiting for a decision.<span class="spacer"></span><a class="btn sm" href="#/leave">Review</a></div>`;
+    const owedNow = owedSales.filter((s) => owedOf(s) > 0);
+    if (owedNow.length) html += `<div class="alert info">Clients still owe <b>${money(owedNow.reduce((a, s) => a + owedOf(s), 0))}</b> on ${plural(owedNow.length, "sale")}.<span class="spacer"></span><a class="btn sm" href="#/owed">See who owes</a></div>`;
     if (pending.length) html += `<div class="alert"><b>${pending.length}</b> sale${pending.length > 1 ? "s are" : " is"} waiting for approval. Commission is paid only on approved sales.<span class="spacer"></span><a class="btn sm" href="#/sales">Review</a></div>`;
 
     html += `<div class="kpis">
@@ -811,11 +815,11 @@
       <td style="white-space:nowrap">${fmtDate(s.sale_date)}</td>
       ${isAdmin() ? `<td>${person(people[s.staff_id])}</td>` : ""}
       <td><b>${esc(s.client_name)}</b><div class="cell-sub">${esc(s.product)}${s.client_contact ? ` · ${esc(s.client_contact)}` : ""}</div></td>
-      <td class="num">${money(s.amount)}</td>
+      <td class="num">${money(s.amount)}${owedLine(s)}</td>
       <td class="num">${money(s.commission_amount)}<div class="muted" style="font-size:12px">${Number(s.commission_rate)}%</div></td>
       <td>${statusPill(SALE_STATUS, s.status)}${s.review_note ? `<div class="muted" style="font-size:12px">${esc(s.review_note)}</div>` : ""}</td>
       <td class="actions">${isAdmin()
-        ? (s.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${s.id}">Approve</button><button class="btn sm danger" data-act="reject" data-id="${s.id}">Reject</button>` : "") + `<button class="btn sm" data-act="edit" data-id="${s.id}">Edit</button>`
+        ? (s.status === "pending" ? `<button class="btn sm success" data-act="approve" data-id="${s.id}">Approve</button><button class="btn sm danger" data-act="reject" data-id="${s.id}">Reject</button>` : "") + (s.status !== "rejected" ? `<button class="btn sm" data-act="money" data-id="${s.id}">Payments</button>` : "") + `<button class="btn sm" data-act="edit" data-id="${s.id}">Edit</button>`
         : (s.status === "pending" ? `<button class="btn sm danger" data-act="del" data-id="${s.id}">Delete</button>` : "")}</td>
     </tr>`);
 
@@ -836,6 +840,7 @@
     bindActions(el, {
       new: () => saleForm(),
       edit: (id) => saleForm(sales.find((s) => s.id === id)),
+      money: (id) => clientPayments(sales.find((s) => s.id === id)),
       approve: async (id) => { await q(sb.from("sales").update({ status: "approved" }).eq("id", id)); toast("Sale approved"); reload(); },
       reject: (id) => openForm({
         title: "Reject sale", submit: "Reject",
@@ -844,6 +849,86 @@
       }),
       del: async (id) => { if (confirm("Delete this sale?")) { await q(sb.from("sales").delete().eq("id", id)); toast("Deleted"); route(); } },
     });
+  };
+
+  const PAY_METHODS = { bank: "Bank transfer", cash: "Cash", cheque: "Cheque", card: "Card", other: "Other" };
+  const owedOf = (s) => Number(s.balance ?? (Number(s.amount) - Number(s.amount_received || 0)));
+  const owedLine = (s) => s.status === "rejected" ? ""
+    : owedOf(s) > 0 ? `<div class="cell-sub txt-amber">${money(owedOf(s))} owed</div>` : `<div class="cell-sub txt-green">Paid in full</div>`;
+  const daysAgo = (d) => { const n = Math.floor((Date.now() - new Date(d + "T00:00")) / 864e5); return n <= 0 ? "today" : n === 1 ? "yesterday" : `${n} days ago`; };
+
+  // Payments a client made towards one sale (admins record them)
+  async function clientPayments(s, done = reload) {
+    const recs = await q(sb.from("sale_receipts").select("*").eq("sale_id", s.id).order("received_on"));
+    const got = recs.reduce((a, r) => a + Number(r.amount), 0);
+    const bal = Math.round((Number(s.amount) - got) * 100) / 100;
+    const hist = recs.length
+      ? `<b>Received so far</b><table class="mini-table"><tbody>${recs.map((r) => `<tr><td>${fmtDate(r.received_on)}</td><td>${esc(PAY_METHODS[r.method] || "")}${r.note ? ` · ${esc(r.note)}` : ""}</td><td class="num">${money(r.amount)}</td><td><button type="button" class="icon-btn" data-rm="${r.id}" title="Remove this payment">✕</button></td></tr>`).join("")}</tbody></table>`
+      : "Nothing received yet.";
+    openForm({
+      title: `Payments · ${s.client_name}`, submit: bal > 0 ? "Record payment" : "Close",
+      fields: [
+        { type: "note", html: `${esc(s.product)} · sold ${fmtDate(s.sale_date)}<br>Total <b>${money(s.amount)}</b> · received <b>${money(got)}</b> · ${bal > 0 ? `<b class="txt-amber">${money(bal)} still owed</b>` : `<b class="txt-green">paid in full ✅</b>`}` },
+        { type: "note", html: hist },
+        ...(bal > 0 ? [
+          { name: "amount", label: "Amount received (LKR)", type: "number", value: bal, min: 0.01, max: bal, step: "0.01", required: true },
+          { name: "received_on", label: "Received on", type: "date", value: todayISO(), required: true },
+          { name: "method", label: "Paid by", type: "select", value: "bank", options: Object.entries(PAY_METHODS) },
+          { name: "note", label: "Note (e.g. cheque no. or reference)" },
+          { type: "note", html: "The seller and the other admins are told." },
+        ] : []),
+      ],
+      onSubmit: async (d) => {
+        if (bal <= 0) return;
+        await q(sb.from("sale_receipts").insert({ ...d, sale_id: s.id }));
+        toast(d.amount >= bal ? `${s.client_name} has now paid in full ✅` : `Payment recorded · ${money(bal - d.amount)} still owed`);
+        done();
+      },
+    });
+    $("#modal-body").onclick = async (e) => {
+      const b = e.target.closest("[data-rm]"); if (!b) return;
+      if (!confirm("Remove this payment? Use this only if it was recorded by mistake. The other admins will be told.")) return;
+      await q(sb.from("sale_receipts").delete().eq("id", b.dataset.rm));
+      toast("Payment removed"); modal.close(); done();
+    };
+  }
+
+  // ---------- Money owed (admin) ----------
+  VIEWS.owed = async (el) => {
+    const [all, recent] = await Promise.all([
+      q(sb.from("sales").select("*").neq("status", "rejected").gt("balance", 0).order("sale_date")),
+      q(sb.from("sale_receipts").select("*").order("received_on", { ascending: false }).order("created_at", { ascending: false }).limit(10)),
+    ]);
+    const owed = all.filter((s) => s.status !== "rejected" && owedOf(s) > 0).sort((a, b) => a.sale_date.localeCompare(b.sale_date));
+    const total = owed.reduce((a, s) => a + owedOf(s), 0);
+    const clients = new Set(owed.map((s) => s.client_name.trim().toLowerCase())).size;
+    const ids = [...new Set(recent.map((r) => r.sale_id))];
+    const recSales = ids.length ? Object.fromEntries((await q(sb.from("sales").select("id, client_name, product").in("id", ids))).map((x) => [x.id, x])) : {};
+
+    const rows = owed.map((s) => `<tr>
+      <td><b>${esc(s.client_name)}</b><div class="cell-sub">${esc(s.product)}${s.client_contact ? ` · ${esc(s.client_contact)}` : ""}</div></td>
+      <td>${person(people[s.staff_id])}</td>
+      <td class="nowrap">${fmtDate(s.sale_date)}<div class="cell-sub">${daysAgo(s.sale_date)}${s.status === "pending" ? " · not approved yet" : ""}</div></td>
+      <td class="num">${money(s.amount)}<div class="cell-sub">received ${money(s.amount_received || 0)}</div></td>
+      <td class="num"><b class="txt-amber">${money(owedOf(s))}</b></td>
+      <td class="actions"><button class="btn sm success" data-act="money" data-id="${s.id}">Record payment</button></td>
+    </tr>`);
+    const recRows = recent.map((r) => `<tr>
+      <td class="nowrap">${fmtDate(r.received_on)}</td>
+      <td><b>${esc(recSales[r.sale_id]?.client_name || "—")}</b><div class="cell-sub">${esc(recSales[r.sale_id]?.product || "")}</div></td>
+      <td>${esc(PAY_METHODS[r.method] || "—")}${r.note ? `<div class="cell-sub">${esc(r.note)}</div>` : ""}</td>
+      <td class="num txt-green"><b>${money(r.amount)}</b></td>
+    </tr>`);
+    el.innerHTML = `<div class="kpis">
+        ${kpi("Still owed", money(total), `${plural(owed.length, "sale")}`, "amber")}
+        ${kpi("Clients who owe", clients, owed.length ? `oldest from ${fmtDate(owed[0].sale_date)}` : "everyone has paid")}
+        ${kpi("Received (last 10)", money(recent.reduce((a, r) => a + Number(r.amount), 0)), `${plural(recent.length, "payment")}`, "green")}
+      </div>` +
+      card("Clients who still owe money", table(`<th>Client &amp; product</th><th>Sold by</th><th>Sale date</th><th class="num">Total</th><th class="num">Owed</th><th></th>`,
+        rows, "Nobody owes anything. Every sale is paid in full. 🎉"), `<a class="btn sm" href="#/sales">All sales</a>`) +
+      card("Latest payments received", table(`<th>Date</th><th>Client</th><th>How</th><th class="num">Amount</th>`, recRows, "No payments recorded yet.")) +
+      `<p class="muted">Every sale shows what the client still owes. When a client pays, click <b>Record payment</b> (or <b>Payments</b> on the sale). Payments can be made in parts. The person who made the sale and the other admins are told. Commission and partner shares are still worked out on the full sale amount.</p>`;
+    bindActions(el, { money: (id) => clientPayments(owed.find((s) => s.id === id), route) });
   };
 
   function saleForm(s = {}) {
@@ -857,6 +942,10 @@
       { name: "sale_date", label: "Sale date", type: "date", value: s.sale_date || todayISO(), required: true },
       { name: "amount", label: `Sale amount (${CFG.currency || "LKR"})`, type: "number", value: s.amount, min: 0.01, step: "0.01", required: true },
       { name: "notes", label: "Notes", type: "textarea", value: s.notes, full: true },
+    );
+    if (isAdmin() && isNew) fields.push(
+      { name: "received_now", label: "Amount received now (optional)", type: "number", min: 0, step: "0.01", placeholder: "e.g. 200000" },
+      { name: "received_method", label: "Paid by", type: "select", value: "bank", options: Object.entries(PAY_METHODS) },
     );
     if (isAdmin() && !isNew) fields.push(
       { name: "status", label: "Status", type: "select", value: s.status, options: Object.entries(SALE_STATUS).map(([v, [l]]) => [v, l]) },
@@ -881,7 +970,10 @@
         if (!isAdmin()) d.staff_id = me.id;
         if (isNew) {
           if (isAdmin()) d.status = "approved"; // sales recorded by an admin are approved straight away
-          await q(sb.from("sales").insert(d));
+          const { received_now, received_method } = d; delete d.received_now; delete d.received_method;
+          if (received_now > d.amount) { toast("The amount received can't be more than the sale amount", true); throw new Error("received > amount"); }
+          const sale = await q(sb.from("sales").insert(d).select().single());
+          if (received_now > 0) await q(sb.from("sale_receipts").insert({ sale_id: sale.id, amount: received_now, method: received_method, received_on: d.sale_date }));
         } else await q(sb.from("sales").update(d).eq("id", s.id));
         toast(isNew ? (isAdmin() ? "Sale recorded" : "Sale submitted for approval") : "Sale updated"); reload();
       },

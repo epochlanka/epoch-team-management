@@ -18,6 +18,7 @@ A web app (HTML, CSS and JavaScript) with a PostgreSQL database on Supabase. It 
 | **Attendance** | Who's in today, monthly days present, fix records | Check in / check out (the server records the time) |
 | **Leave** | Approve or reject requests; see who is on leave | Request leave, cancel a pending request, see days taken this year |
 | **Sales & commission** | Approve or reject sales; record sales for staff | Record sales (5% commission once approved) |
+| **Money owed** | Every sale shows what the client still owes. Record client payments in parts (date, cash/bank/cheque/card, note); **Money Owed** page lists who still owes and the latest payments; dashboard reminder | See what their own clients still owe |
 | **Payroll** | Calculate monthly commission, add bonus or deductions, **set any pay amount** (replaces the calculated one), **add a payment by hand** (e.g. a salary), **change or remove partner shares** (0% = no share), mark paid, payslips, **export CSV** | View and print payslips |
 | **Documents** | Upload and view any staff member's files | Upload and view own files (contract, NIC, CV…) |
 | **Notifications** 🔔 | New sign-ups, sales, leave requests, completed tasks | New tasks, sale or leave decisions, payments, announcements |
@@ -64,12 +65,13 @@ The split is done on each month's **approved sales**:
 7. `database/007_payroll_alerts.sql`: paid payments locked; every payroll action alerts the other admins
 8. `database/008_team_chat.sql`: team chat (channels, private messages, files)
 9. `database/009_custom_pay.sql`: admins set pay amounts, add payments by hand, change or remove partner shares
+10. `database/010_client_payments.sql`: money received from clients, and what they still owe
 
 Server functions (in `supabase/functions/`):
 - `send-push`: sends each new notification to the person's phones. Its keys are created on first use and kept in Supabase Vault.
 - `admin-users`: It creates, removes and restores logins and sets passwords, and only works for active admins.
 
-All nine have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
+All ten have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
 
 **Add another admin** (SQL Editor):
 ```sql

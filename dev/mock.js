@@ -30,9 +30,10 @@
       { id: "w2", staff_id: "s2", task_id: "t3", log_date: today, summary: "Demoed POS at 2 shops in Nugegoda; one wants a quote.", hours: 5, created_at: now },
     ],
     sales: [
-      { id: "x1", staff_id: S, client_name: "Royal College", client_contact: "0112345678", product: "School Management System", amount: 250000, commission_rate: 5, commission_amount: 12500, sale_date: today, status: "pending", created_at: now },
-      { id: "x2", staff_id: S, client_name: "ABC Pvt Ltd", product: "POS", amount: 100000, commission_rate: 5, commission_amount: 5000, sale_date: "2026-12-02", status: "approved", created_at: now },
-      { id: "x3", staff_id: "s2", client_name: "Green Mart", product: "POS + inventory", amount: 180000, commission_rate: 5, commission_amount: 9000, sale_date: "2026-12-01", status: "approved", created_at: now },
+      { id: "x1", staff_id: S, client_name: "Royal College", client_contact: "0112345678", product: "School Management System", amount: 250000, amount_received: 0, commission_rate: 5, commission_amount: 12500, sale_date: today, status: "pending", created_at: now },
+      { id: "x2", staff_id: S, client_name: "ABC Pvt Ltd", product: "POS", amount: 100000, amount_received: 100000, commission_rate: 5, commission_amount: 5000, sale_date: "2026-12-02", status: "approved", created_at: now },
+      { id: "x3", staff_id: "s2", client_name: "Green Mart", product: "POS + inventory", amount: 180000, amount_received: 80000, commission_rate: 5, commission_amount: 9000, sale_date: "2026-12-01", status: "approved", created_at: now },
+      { id: "x5", staff_id: A, client_name: "Dr. Athula", client_contact: "0771112223", product: "Clinic management system", amount: 250000, amount_received: 200000, commission_rate: 0, commission_amount: 0, sale_date: "2026-09-11", status: "approved", created_at: now },
       { id: "x4", staff_id: "a2", client_name: "City Hospital", product: "Clinic system", amount: 400000, commission_rate: 0, commission_amount: 0, sale_date: "2026-12-01", status: "approved", created_at: now },
     ],
     payments: [
@@ -63,6 +64,11 @@
       { id: "n2", user_id: A, title: "Payment marked paid", body: "Ravindu paid Kasun Silva LKR 6,000.00 for December 2026", link: "#/payroll", created_at: now },
     ],
     push_subscriptions: [],
+    sale_receipts: [
+      { id: "r1", sale_id: "x5", amount: 200000, received_on: "2026-09-11", method: "bank", note: "First payment", created_at: now },
+      { id: "r2", sale_id: "x2", amount: 100000, received_on: "2026-12-03", method: "cash", created_at: now },
+      { id: "r3", sale_id: "x3", amount: 80000, received_on: "2026-12-01", method: "cheque", note: "Cheque 004512", created_at: now },
+    ],
     chat_rooms: [
       { id: "c1", kind: "channel", name: "General", description: "Everyone at EPOCH", admins_only: false },
       { id: "c2", kind: "channel", name: "Sales", description: "Leads, demos and sales talk", admins_only: false },
@@ -103,12 +109,14 @@
         if (op === "insert") {
           data = [].concat(payload).map((r) => ({ id: "n" + Math.random().toString(36).slice(2, 8), created_at: new Date().toISOString(), ...(t === "chat_messages" ? { sender_id: meId } : {}), ...r }));
           DB[t].push(...data);
+          if (t === "sale_receipts") data.forEach((r) => { const sale = DB.sales.find((x) => x.id === r.sale_id); if (sale) sale.amount_received = Number(sale.amount_received || 0) + Number(r.amount); });
           if (t === "chat_messages") setTimeout(() => window.__chatLive?.({ new: data[0] }), 50);
         }
         window.__ops.push(op + " " + t + (op === "delete" ? " " + data.map((r) => r.id).join(",") : ""));
         if (op === "update") { data.forEach((r) => Object.assign(r, payload, t === "chat_messages" && payload.body ? { edited_at: new Date().toISOString() } : {}, payload.deleted_at ? { body: null, file_path: null } : {})); window.__ops.push("payload " + t + " " + JSON.stringify(payload)); }
         if (t === "payments") data.forEach((r) => { r.bonus = r.bonus ?? 0; r.deductions = r.deductions ?? 0; r.commission_total = r.commission_total ?? 0; r.share_amount = r.share_amount ?? 0; r.sales_count = r.sales_count ?? 0; r.sales_total = r.sales_total ?? 0; r.status = r.status || "pending";
           r.net_amount = (r.amount_override ?? (Number(r.commission_total) + Number(r.share_amount))) + Number(r.bonus) - Number(r.deductions); });
+        if (op === "delete" && t === "sale_receipts") data.forEach((r) => { const sale = DB.sales.find((x) => x.id === r.sale_id); if (sale) sale.amount_received -= Number(r.amount); });
         if (op === "delete") DB[t] = DB[t].filter((r) => !data.includes(r));
         if (lim) data = data.slice(0, lim);
         return Promise.resolve({ data: head ? null : single ? data[0] ?? null : data, error: null, count: data.length }).then(res, rej);
