@@ -348,6 +348,9 @@ table.split .indent { padding-left: 18px; display: inline-block; }
 
   #toast { bottom: calc(20px + env(safe-area-inset-bottom)); }
   .alert { display: block; }
+  /* Reminders: text with a small button beside it (the notifications invitation keeps its big buttons) */
+  .alert:not(#push-prompt) { display: flex; align-items: center; gap: 10px; padding: 10px 12px; font-size: 13.5px; }
+  .alert:not(#push-prompt) > .alert-text { line-height: 1.4; }
   /* Page title already shows in the top bar */
   .topbar h1 { display: none; }
   .topbar #page-sub { font-size: 13px; }
@@ -371,7 +374,8 @@ table.split .indent { padding-left: 18px; display: inline-block; }
   table.split td > .v { max-width: none; display: block; }
   table.split .indent { padding-left: 10px; }
   .alert .spacer { display: none; }
-  .alert .btn { display: flex; width: 100%; margin-top: 10px; }
+  #push-prompt .btn { display: flex; width: 100%; margin-top: 10px; }
+  .alert:not(#push-prompt) > .btn { width: auto; margin: 0; padding: 7px 12px; font-size: 13px; white-space: nowrap; }
   table.split { display: table; }
   table.split thead { display: table-header-group; }
   table.split tbody { display: table-row-group; }

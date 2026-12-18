@@ -330,7 +330,12 @@
     set("leave", lv.count || 0);
   }
 
-  $("#month").addEventListener("change", (e) => { if (e.target.value) { period = e.target.value + "-01"; route(); } });
+  $("#month").addEventListener("change", (e) => {
+    if (!e.target.value) return;
+    period = e.target.value + "-01";
+    if (document.body.dataset.view === "sales" && VIEWS.sales.f) VIEWS.sales.f.all = false;   // picked a month on Sales: show just that month
+    route();
+  });
   window.addEventListener("hashchange", () => me && route());
 
   async function route() {
@@ -342,7 +347,8 @@
     $$(".nav-link").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
     const [title, sub] = TITLES[view];
     $("#page-title").textContent = view === "dashboard" && !isAdmin() ? `Welcome, ${(me.full_name || "").split(" ")[0] || "there"}` : title;
-    $("#page-sub").textContent = MONTH_VIEWS.includes(view) ? `${sub} · ${monthLabel(period)}` : sub;
+    const subText = view === "dashboard" && !isAdmin() ? "Your work for the selected month" : sub;
+    $("#page-sub").textContent = MONTH_VIEWS.includes(view) ? `${subText} · ${monthLabel(period)}` : subText;
     $("#month-wrap").classList.toggle("hidden", !MONTH_VIEWS.includes(view));
     const content = $("#content");
     if (!(view === "chat" && content.querySelector(".chat"))) content.innerHTML = `<div class="loading">Loading…</div>`;
@@ -802,8 +808,7 @@
   // ---------- Sales ----------
   VIEWS.sales = async (el) => {
     const [from, to] = range();
-    const f = VIEWS.sales.f || (VIEWS.sales.f = { staff: "", status: "", all: true, seen: period });
-    if (f.seen !== period) { f.all = false; f.seen = period; }   // picked a month at the top: show just that month
+    const f = VIEWS.sales.f || (VIEWS.sales.f = { staff: "", status: "", all: true });
     let query = sb.from("sales").select("*").order("sale_date", { ascending: false });
     if (!f.all) query = query.gte("sale_date", from).lt("sale_date", to);
     if (!isAdmin()) query = query.eq("staff_id", me.id);
@@ -844,7 +849,7 @@
 
     el.innerHTML = (isAdmin() ? "" : `<div class="alert info">You earn <b>${Number(me.commission_rate)}% commission</b> on every sale an admin approves. Record each sale here with the client details.</div>`) +
       `<div class="kpis">
-        ${kpi("Approved sales", money(total(approved, "amount")), `${plural(approved.length, "sale")}`, "green")}
+        ${kpi(f.all ? "Approved sales (all time)" : "Approved sales", money(total(approved, "amount")), `${plural(approved.length, "sale")}`, "green")}
         ${kpi(isAdmin() ? "Commission payable" : "My commission", money(total(approved, "commission_amount")), "", "amber")}
         ${kpi("Awaiting approval", sales.filter((s) => s.status === "pending").length, money(total(sales.filter((s) => s.status === "pending"), "amount")))}
         ${kpi("Remaining payments", money(sales.filter((s) => s.status !== "rejected").reduce((a, s) => a + Math.max(0, owedOf(s)), 0)), `${plural(sales.filter((s) => s.status !== "rejected" && owedOf(s) > 0).length, "sale")} not fully paid`, "amber")}
@@ -855,9 +860,9 @@
           : f.all ? "No sales recorded yet." : `No sales recorded in ${monthLabel(period)}.`), `<div class="toolbar">${tools}</div>`);
 
     $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.dataset.filter === "all" ? !!s.value : s.value; route(); }));
-    if (f.all) $("#page-sub").textContent = TITLES.sales[1] + " · all months (pick a month at the top to see just that month)";
+    if (f.all) $("#page-sub").textContent = "All sales, every month";
     bindActions(el, {
-      month: (m) => { f.all = false; period = m + "-01"; f.seen = period; $("#month").value = m; route(); },
+      month: (m) => { f.all = false; period = m + "-01"; $("#month").value = m; route(); },
       allmonths: () => { f.all = true; route(); },
       new: () => saleForm(),
       edit: (id) => saleForm(sales.find((s) => s.id === id)),
@@ -1003,10 +1008,10 @@
         } else await q(sb.from("sales").update(d).eq("id", s.id));
         const saleMonth = monthStart(d.sale_date || s.sale_date);
         const moved = !VIEWS.sales.f?.all && saleMonth !== period;
-        if (moved) { period = saleMonth; VIEWS.sales.f.seen = period; $("#month").value = saleMonth.slice(0, 7); }
+        if (moved) { period = saleMonth; $("#month").value = saleMonth.slice(0, 7); }
         toast((isNew ? (isAdmin() ? "Sale recorded" : "Sale submitted for approval") : "Sale updated") + (moved ? ` · showing ${monthLabel(saleMonth)}` : "")); reload();
       },
-      danger: isNew || !isAdmin() ? null : { label: "Delete sale", confirm: "Delete this sale?", onClick: async () => { await q(sb.from("sales").delete().eq("id", s.id)); toast("Deleted"); reload(); } },
+      danger: isNew || !isAdmin() ? null : { label: "Delete sale", confirm: Number(s.amount_received) > 0 ? `Delete this sale?\n\nThe client has already paid ${money(s.amount_received)} for it. That payment history will be deleted too.` : "Delete this sale?", onClick: async () => { await q(sb.from("sales").delete().eq("id", s.id)); toast("Deleted"); reload(); } },
     });
   }
 
