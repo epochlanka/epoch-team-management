@@ -892,7 +892,7 @@
   // ---------- Profit split (partners 20% each, company 40%, commission from company part) ----------
   const partners = () => Object.values(people).filter((p) => p.role === "admin" && p.status === "active" && Number(p.share_percent) > 0)
     .sort((a, b) => (a.full_name || "").localeCompare(b.full_name || ""));
-  async function splitCard() {
+  async function splitCard(withEdit) {
     const x = (await q(sb.rpc("company_split", { p_period: period })))[0] || { sales_total: 0, sales_count: 0, company_gross: 0, commissions: 0, company_keeps: 0 };
     const total = Number(x.sales_total);
     const companyPct = 100 - partners().reduce((a, p) => a + Number(p.share_percent), 0);
@@ -904,7 +904,7 @@
       ${row(`<span class="indent">− Sales assistant commissions</span>`, "", -x.commissions, "split-sub")}
       ${row(`<span class="indent"><b>Company keeps</b></span>`, total ? Math.round((x.company_keeps / total) * 1000) / 10 + "%" : "", x.company_keeps, "split-keeps")}
     </tbody></table></div>`;
-    return card(`Profit split · ${monthLabel(period)}`, body);
+    return card(`Profit split · ${monthLabel(period)}`, body, withEdit ? `<button class="btn sm" data-act="shares">Change shares</button>` : "");
   }
 
   // ---------- Payroll (admin) ----------
@@ -915,19 +915,19 @@
       q(sb.from("sales").select("id").eq("status", "pending").gte("sale_date", from).lt("sale_date", to)),
     ]);
     pays.sort((a, b) => a.pay_type.localeCompare(b.pay_type) * -1 || (people[a.staff_id]?.full_name || "").localeCompare(people[b.staff_id]?.full_name || ""));
-    const split = await splitCard();
+    const split = await splitCard(true);
     const tot = (k) => pays.reduce((a, p) => a + Number(p[k]), 0);
     const paid = pays.filter((p) => p.status === "paid");
 
     const rows = pays.map((p) => `<tr>
       <td>${person(people[p.staff_id], people[p.staff_id]?.bank_account ? `${people[p.staff_id].bank_name || ""} ${people[p.staff_id].bank_account}` : "No bank details")}</td>
-      <td class="num">${money(earned(p))}<div class="cell-sub">${p.pay_type === "share" ? `Partner ${Number(p.share_percent)}% of` : `Commission on`} ${money(p.sales_total)} · ${plural(p.sales_count, "sale")}</div></td>
+      <td class="num">${money(earned(p))}<div class="cell-sub">${isSet(p) ? `<span class="txt-amber">Set by admin</span>${p.pay_type !== "other" || calculated(p) ? ` · calculated ${money(calculated(p))}` : ""}` : payBasis(p)}</div></td>
       <td class="num">${Number(p.bonus) ? `<div class="txt-green">+${money(p.bonus)}</div>` : ""}${Number(p.deductions) ? `<div class="txt-red">−${money(p.deductions)}</div>` : ""}${!Number(p.bonus) && !Number(p.deductions) ? "—" : ""}</td>
       <td class="num"><b>${money(p.net_amount)}</b></td>
       <td>${statusPill(PAY_STATUS, p.status)}${p.status === "paid" ? `<div class="muted" style="font-size:12px">${fmtDate(p.paid_on)}${p.reference ? " · " + esc(p.reference) : ""}</div>` : ""}</td>
       <td class="actions">${p.status === "pending" ? `<button class="btn sm success" data-act="pay" data-id="${p.id}">Mark paid</button>` : ""}<button class="btn sm" data-act="edit" data-id="${p.id}">Edit</button><button class="btn sm" data-act="slip" data-id="${p.id}">Payslip</button></td>
     </tr>`);
-    const foot = pays.length ? `<tfoot><tr><td>Total</td><td class="num">${money(tot("commission_total") + tot("share_amount"))}</td><td class="num">${tot("bonus") ? `<div class="txt-green">+${money(tot("bonus"))}</div>` : ""}${tot("deductions") ? `<div class="txt-red">−${money(tot("deductions"))}</div>` : ""}${!tot("bonus") && !tot("deductions") ? "—" : ""}</td><td class="num">${money(tot("net_amount"))}</td><td colspan="2"></td></tr></tfoot>` : "";
+    const foot = pays.length ? `<tfoot><tr><td>Total</td><td class="num">${money(pays.reduce((a, p) => a + earned(p), 0))}</td><td class="num">${tot("bonus") ? `<div class="txt-green">+${money(tot("bonus"))}</div>` : ""}${tot("deductions") ? `<div class="txt-red">−${money(tot("deductions"))}</div>` : ""}${!tot("bonus") && !tot("deductions") ? "—" : ""}</td><td class="num">${money(tot("net_amount"))}</td><td colspan="2"></td></tr></tfoot>` : "";
 
     el.innerHTML =
       (pending.length ? `<div class="alert"><b>${pending.length}</b> sale${pending.length > 1 ? "s" : ""} for this month ${pending.length > 1 ? "are" : "is"} still pending. Approve ${pending.length > 1 ? "them" : "it"} before calculating payroll so the commission is included.<span class="spacer"></span><a class="btn sm" href="#/sales">Review sales</a></div>` : "") +
@@ -939,8 +939,8 @@
       card(`Payroll · ${monthLabel(period)}`, table(
         `<th>Name</th><th class="num">Share / commission</th><th class="num">Bonus / deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
         rows, "No payroll yet for this month. Click “Calculate payroll” to build it from approved sales.", foot),
-        `<div class="toolbar">${pays.length ? `<button class="btn" data-act="csv">Export CSV</button>` : ""}<button class="btn primary" data-act="calc">${pays.length ? "Recalculate payroll" : "Calculate payroll"}</button></div>`) +
-      `<p class="muted">Payroll is calculated from <b>approved</b> sales in the month. Each partner gets their share of <b>all</b> approved sales. Each sales assistant gets their commission on their <b>own</b> sales, paid out of the company's part. Recalculating updates unpaid rows only. Rows marked <b>Paid</b> are locked, and so are their sales: to fix one, open <b>Edit → Mark as unpaid</b>. Every payroll change is shown to the other admins, and staff are told when they're paid.</p>`;
+        `<div class="toolbar">${pays.length ? `<button class="btn" data-act="csv">Export CSV</button>` : ""}<button class="btn" data-act="add">+ Add payment</button><button class="btn primary" data-act="calc">${pays.length ? "Recalculate payroll" : "Calculate payroll"}</button></div>`) +
+      `<p class="muted">Payroll is calculated from <b>approved</b> sales in the month. Each partner gets their share of <b>all</b> approved sales. Each sales assistant gets their commission on their <b>own</b> sales, paid out of the company's part. Recalculating updates unpaid rows only. Rows marked <b>Paid</b> are locked, and so are their sales: to fix one, open <b>Edit → Mark as unpaid</b>. Every payroll change is shown to the other admins, and staff are told when they're paid.<br>To pay a different amount, open <b>Edit</b> and type it in <b>Pay amount</b>. To pay someone who isn't on the list (for example a salary), use <b>+ Add payment</b>. To change or remove a partner's share, use <b>Change shares</b>.</p>`;
 
     bindActions(el, {
       calc: async (_, btn) => {
@@ -949,16 +949,22 @@
         finally { btn.disabled = false; }
       },
       pay: (id) => markPaid(pays.find((p) => p.id === id)),
+      add: () => addPayment(pays),
+      shares: () => editShares(pays),
       edit: (id) => editPayment(pays.find((p) => p.id === id)),
       slip: (id) => printPayslip(pays.find((p) => p.id === id)),
       csv: () => downloadCSV(`EPOCH-payroll-${period.slice(0, 7)}.csv`, [
-        ["Name", "Email", "Type", "Bank", "Account number", "Sales", "Sales value (LKR)", "Commission (LKR)", "Share %", "Share (LKR)", "Bonus (LKR)", "Deductions (LKR)", "Net pay (LKR)", "Status", "Paid on", "Reference"],
-        ...pays.map((p) => { const w = people[p.staff_id] || {}; return [w.full_name, w.email, p.pay_type === "share" ? "Partner share" : "Commission", w.bank_name, w.bank_account, p.sales_count, p.sales_total, p.commission_total, p.share_percent, p.share_amount, p.bonus, p.deductions, p.net_amount, p.status, p.paid_on, p.reference]; }),
+        ["Name", "Email", "Type", "Bank", "Account number", "Sales", "Sales value (LKR)", "Commission (LKR)", "Share %", "Share (LKR)", "Amount set by admin (LKR)", "Bonus (LKR)", "Deductions (LKR)", "Net pay (LKR)", "Status", "Paid on", "Reference"],
+        ...pays.map((p) => { const w = people[p.staff_id] || {}; return [w.full_name, w.email, { share: "Partner share", commission: "Commission", other: "Added by admin" }[p.pay_type], w.bank_name, w.bank_account, p.sales_count, p.sales_total, p.commission_total, p.share_percent, p.share_amount, p.amount_override ?? "", p.bonus, p.deductions, p.net_amount, p.status, p.paid_on, p.reference]; }),
       ]),
     });
   };
 
-  const earned = (p) => Number(p.commission_total) + Number(p.share_amount || 0);
+  const calculated = (p) => Number(p.commission_total) + Number(p.share_amount || 0);
+  const isSet = (p) => p.amount_override !== null && p.amount_override !== undefined;
+  const earned = (p) => isSet(p) ? Number(p.amount_override) : calculated(p);
+  const payBasis = (p) => p.pay_type === "other" && !calculated(p) ? "Added by an admin"
+    : `${p.pay_type === "share" ? `Partner ${Number(p.share_percent)}% of` : "Commission on"} ${money(p.sales_total)} · ${plural(p.sales_count, "sale")}`;
 
   function markPaid(p) {
     const who = people[p.staff_id];
@@ -974,11 +980,59 @@
     });
   }
 
+  // Add a payment by hand (e.g. a salary, or someone with no sales)
+  function addPayment(pays) {
+    const has = new Set(pays.map((p) => p.staff_id));
+    const opts = Object.values(people).filter((p) => p.status === "active" && !has.has(p.id))
+      .sort((a, b) => (a.full_name || "").localeCompare(b.full_name || ""))
+      .map((p) => [p.id, `${p.full_name || p.email} · ${p.role === "admin" ? "Partner" : p.position || "Staff"}`]);
+    if (!opts.length) return toast(`Everyone already has a payroll row for ${monthLabel(period)}. Use Edit on their row to change the amount.`);
+    openForm({
+      title: `Add payment · ${monthLabel(period)}`, submit: "Add payment",
+      fields: [
+        { name: "staff_id", label: "Who", type: "select", blank: "— Choose —", options: opts, required: true, full: true },
+        { name: "amount_override", label: "Pay amount (LKR)", type: "number", min: 0, step: "0.01", required: true, placeholder: "e.g. 40000" },
+        { name: "bonus", label: "Bonus (optional)", type: "number", min: 0, step: "0.01" },
+        { name: "notes", label: "What it's for (shown on payslip)", type: "textarea", full: true, placeholder: "e.g. Monthly salary" },
+        { type: "note", html: "People who already have a row this month aren't listed: use <b>Edit</b> on their row to change their pay. The other admins are told." },
+      ],
+      onSubmit: async (d) => {
+        await q(sb.from("payments").insert({ ...d, bonus: d.bonus ?? 0, period, pay_type: "other" }));
+        toast("Payment added. The other admins have been told."); route();
+      },
+    });
+  }
+
+  // Change or remove partner shares (0% = no share)
+  function editShares(pays) {
+    const admins = Object.values(people).filter((p) => p.role === "admin" && p.status === "active")
+      .sort((a, b) => (a.full_name || "").localeCompare(b.full_name || ""));
+    const company = (form) => 100 - admins.reduce((a, p) => a + (Number(form.elements["s_" + p.id].value) || 0), 0);
+    openForm({
+      title: "Partner shares", submit: "Save shares",
+      fields: [
+        ...admins.map((p) => ({ name: "s_" + p.id, label: `${p.full_name || p.email} (%)`, type: "number", value: Number(p.share_percent), min: 0, max: 100, step: "0.01", required: true })),
+        { type: "note", id: "share-note", html: `Company gets <b>${100 - admins.reduce((a, p) => a + Number(p.share_percent), 0)}%</b> of approved sales. Set a partner to <b>0</b> to remove their share. Months already paid don't change.` },
+      ],
+      onInput: (form) => { const c = company(form); $("#share-note").innerHTML = c < 0 ? `<b class="txt-red">Shares add up to more than 100%.</b>` : `Company gets <b>${Math.round(c * 100) / 100}%</b> of approved sales. Set a partner to <b>0</b> to remove their share. Months already paid don't change.`; },
+      onSubmit: async (d) => {
+        const changes = admins.map((p) => ({ p, v: Number(d["s_" + p.id]) || 0 })).filter((c) => c.v !== Number(c.p.share_percent))
+          .sort((a, b) => (a.v - Number(a.p.share_percent)) - (b.v - Number(b.p.share_percent)));   // lower ones first, so the total never goes over 100%
+        if (admins.reduce((a, p) => a + (Number(d["s_" + p.id]) || 0), 0) > 100) { toast("Shares add up to more than 100%", true); throw new Error("shares over 100%"); }
+        for (const c of changes) { await q(sb.from("profiles").update({ share_percent: c.v }).eq("id", c.p.id)); c.p.share_percent = c.v; }
+        if (pays.some((p) => p.status === "pending")) await q(sb.rpc("generate_payroll", { p_period: period }));
+        toast(changes.length ? `Shares saved${pays.length ? " and this month's unpaid payroll updated" : ""}` : "No changes"); route();
+      },
+    });
+  }
+
   function editPayment(p) {
     const who = people[p.staff_id]?.full_name || "this person";
-    const earnedNote = p.pay_type === "share"
+    const earnedNote = (p.pay_type === "other" && !calculated(p) ? "Payment added by an admin."
+      : p.pay_type === "share"
       ? `Partner share: ${Number(p.share_percent)}% of ${money(p.sales_total)} company sales = <b>${money(p.share_amount)}</b>`
-      : `Commission from ${plural(p.sales_count, "approved sale")}: <b>${money(p.commission_total)}</b>`;
+      : `Commission from ${plural(p.sales_count, "approved sale")}: <b>${money(p.commission_total)}</b>`)
+      + (isSet(p) ? `<br>Pay amount set by an admin: <b>${money(p.amount_override)}</b>` : "");
 
     if (p.status === "paid") {
       // Paid: amounts are locked. Only the payment details can change; to fix an amount, mark it unpaid first.
@@ -1004,10 +1058,13 @@
       title: `Edit payment: ${who}`,
       fields: [
         { type: "note", html: earnedNote },
+        { name: "amount_override", label: p.pay_type === "other" ? "Pay amount (LKR)" : "Pay amount (LKR) · leave empty to use the calculated amount", type: "number",
+          value: p.amount_override ?? "", min: 0, step: "0.01", required: p.pay_type === "other" && !calculated(p),
+          placeholder: p.pay_type === "other" && !calculated(p) ? "e.g. 40000" : `Calculated: ${Number(calculated(p)).toLocaleString("en-LK")}` },
         { name: "bonus", label: "Bonus", type: "number", value: p.bonus, min: 0, step: "0.01" },
         { name: "deductions", label: "Deductions / advances", type: "number", value: p.deductions, min: 0, step: "0.01" },
         { name: "notes", label: "Notes (shown on payslip)", type: "textarea", value: p.notes, full: true },
-        { type: "note", html: "The other admins are told about changes to the bonus or deductions." },
+        { type: "note", html: "The other admins are told when the pay amount, bonus or deductions change." },
       ],
       onSubmit: async (d) => {
         d.bonus = d.bonus ?? 0; d.deductions = d.deductions ?? 0;
@@ -1025,7 +1082,7 @@
     const rows = pays.map((p) => `<tr>
       <td><b>${monthLabel(p.period)}</b></td>
       <td class="num">${p.sales_count}</td>
-      <td class="num">${money(p.commission_total)}</td>
+      <td class="num">${money(earned(p))}</td>
       <td class="num">${Number(p.bonus) ? money(p.bonus) : "—"}</td>
       <td class="num">${Number(p.deductions) ? "−" + money(p.deductions) : "—"}</td>
       <td class="num"><b>${money(p.net_amount)}</b></td>
@@ -1033,7 +1090,7 @@
       <td class="actions"><button class="btn sm" data-act="slip" data-id="${p.id}">Payslip</button></td>
     </tr>`);
     el.innerHTML = `<div class="kpis">${kpi("Total received", money(paidTotal), `${plural(pays.filter((p) => p.status === "paid").length, "payment")}`, "green")}${kpi("Commission rate", Number(me.commission_rate) + "%")}</div>` +
-      card("Payment history", table(`<th>Month</th><th class="num">Sales</th><th class="num">Commission</th><th class="num">Bonus</th><th class="num">Deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
+      card("Payment history", table(`<th>Month</th><th class="num">Sales</th><th class="num">Earned</th><th class="num">Bonus</th><th class="num">Deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
         rows, "No payments yet. Payments appear here after an admin runs payroll for the month."));
     bindActions(el, { slip: (id) => printPayslip(pays.find((p) => p.id === id)) });
   };
@@ -1046,7 +1103,7 @@
     const sales = await q(sq);
     const isShare = p.pay_type === "share";
     $("#print-area").innerHTML = `<div class="payslip">
-      <div class="payslip-head"><div><img class="payslip-logo" src="images/logo-full.jpg" alt="${esc(CFG.companyName || "EPOCH")}" /><div class="muted">${p.pay_type === "share" ? "Partner share statement" : "Commission payslip"}</div></div><h2>${monthLabel(p.period)}<br>${statusPill(PAY_STATUS, p.status)}</h2></div>
+      <div class="payslip-head"><div><img class="payslip-logo" src="images/logo-full.jpg" alt="${esc(CFG.companyName || "EPOCH")}" /><div class="muted">${p.pay_type === "share" ? "Partner share statement" : p.pay_type === "other" ? "Payslip" : "Commission payslip"}</div></div><h2>${monthLabel(p.period)}<br>${statusPill(PAY_STATUS, p.status)}</h2></div>
       <div class="info">
         <div><b>Name:</b> ${esc(who.full_name)}</div><div><b>Position:</b> ${esc(who.position)}</div>
         <div><b>Email:</b> ${esc(who.email)}</div><div><b>${p.pay_type === "share" ? "Partner share" : "Commission rate"}:</b> ${Number(p.pay_type === "share" ? p.share_percent : who.commission_rate)}%</div>
@@ -1056,7 +1113,8 @@
       <table><thead><tr><th>Date</th><th>Client</th><th>Product</th><th class="num">Sale amount</th><th class="num">${isShare ? `Your ${Number(p.share_percent)}%` : "Commission"}</th></tr></thead>
       <tbody>${sales.map((s) => `<tr><td>${fmtDate(s.sale_date)}</td><td>${esc(s.client_name)}</td><td>${esc(s.product)}</td><td class="num">${money(s.amount)}</td><td class="num">${money(isShare ? (s.amount * p.share_percent) / 100 : s.commission_amount)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">No approved sales this month.</td></tr>`}</tbody></table>
       <table style="margin-top:20px"><tbody>
-        <tr><td>${isShare ? `Partner share: ${Number(p.share_percent)}% of all company sales (${plural(p.sales_count, "sale")}, total ${money(p.sales_total)})` : `Commission (${plural(p.sales_count, "sale")}, total ${money(p.sales_total)})`}</td><td class="num">${money(earned(p))}</td></tr>
+        ${p.pay_type === "other" && !calculated(p) ? "" : `<tr><td>${isShare ? `Partner share: ${Number(p.share_percent)}% of all company sales (${plural(p.sales_count, "sale")}, total ${money(p.sales_total)})` : `Commission (${plural(p.sales_count, "sale")}, total ${money(p.sales_total)})`}${isSet(p) ? " <i>(calculated, replaced below)</i>" : ""}</td><td class="num">${money(calculated(p))}</td></tr>`}
+        ${isSet(p) ? `<tr><td><b>Pay for ${monthLabel(p.period)}</b></td><td class="num"><b>${money(p.amount_override)}</b></td></tr>` : ""}
         <tr><td>Bonus</td><td class="num">${money(p.bonus)}</td></tr>
         <tr><td>Deductions / advances</td><td class="num">−${money(p.deductions)}</td></tr>
         <tr class="net"><td><b>Net pay</b></td><td class="num"><b>${money(p.net_amount)}</b></td></tr>

@@ -107,6 +107,8 @@
         }
         window.__ops.push(op + " " + t + (op === "delete" ? " " + data.map((r) => r.id).join(",") : ""));
         if (op === "update") { data.forEach((r) => Object.assign(r, payload, t === "chat_messages" && payload.body ? { edited_at: new Date().toISOString() } : {}, payload.deleted_at ? { body: null, file_path: null } : {})); window.__ops.push("payload " + t + " " + JSON.stringify(payload)); }
+        if (t === "payments") data.forEach((r) => { r.bonus = r.bonus ?? 0; r.deductions = r.deductions ?? 0; r.commission_total = r.commission_total ?? 0; r.share_amount = r.share_amount ?? 0; r.sales_count = r.sales_count ?? 0; r.sales_total = r.sales_total ?? 0; r.status = r.status || "pending";
+          r.net_amount = (r.amount_override ?? (Number(r.commission_total) + Number(r.share_amount))) + Number(r.bonus) - Number(r.deductions); });
         if (op === "delete") DB[t] = DB[t].filter((r) => !data.includes(r));
         if (lim) data = data.slice(0, lim);
         return Promise.resolve({ data: head ? null : single ? data[0] ?? null : data, error: null, count: data.length }).then(res, rej);
