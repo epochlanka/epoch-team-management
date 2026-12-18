@@ -802,12 +802,22 @@
   // ---------- Sales ----------
   VIEWS.sales = async (el) => {
     const [from, to] = range();
-    const f = VIEWS.sales.f || (VIEWS.sales.f = { staff: "", status: "" });
-    let query = sb.from("sales").select("*").gte("sale_date", from).lt("sale_date", to).order("sale_date", { ascending: false });
+    const f = VIEWS.sales.f || (VIEWS.sales.f = { staff: "", status: "", all: false });
+    let query = sb.from("sales").select("*").order("sale_date", { ascending: false });
+    if (!f.all) query = query.gte("sale_date", from).lt("sale_date", to);
     if (!isAdmin()) query = query.eq("staff_id", me.id);
     else if (f.staff) query = query.eq("staff_id", f.staff);
     if (f.status) query = query.eq("status", f.status);
     const sales = await q(query);
+    // Month is empty: say which months do have sales
+    let otherMonths = [];
+    if (!f.all && !sales.length) {
+      let oq = sb.from("sales").select("sale_date");
+      if (!isAdmin()) oq = oq.eq("staff_id", me.id);
+      const counts = {};
+      (await q(oq)).forEach((x) => { const m = x.sale_date.slice(0, 7); counts[m] = (counts[m] || 0) + 1; });
+      otherMonths = Object.entries(counts).sort((a, b) => b[0].localeCompare(a[0]));
+    }
     const approved = sales.filter((s) => s.status === "approved");
     const total = (arr, k) => arr.reduce((a, s) => a + Number(s[k]), 0);
 
@@ -823,7 +833,8 @@
         : (s.status === "pending" ? `<button class="btn sm danger" data-act="del" data-id="${s.id}">Delete</button>` : "")}</td>
     </tr>`);
 
-    const tools = `${isAdmin() ? `<select data-filter="staff"><option value="">All staff</option>${staffOptions().map(([v, l]) => `<option value="${v}" ${v === f.staff ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>` : ""}
+    const tools = `<select data-filter="all"><option value="">${monthLabel(period)}</option><option value="1" ${f.all ? "selected" : ""}>All months</option></select>
+      ${isAdmin() ? `<select data-filter="staff"><option value="">All staff</option>${staffOptions().map(([v, l]) => `<option value="${v}" ${v === f.staff ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>` : ""}
       <select data-filter="status"><option value="">All statuses</option>${Object.entries(SALE_STATUS).map(([v, [l]]) => `<option value="${v}" ${v === f.status ? "selected" : ""}>${l}</option>`).join("")}</select>
       <button class="btn primary" data-act="new">+ Record sale</button>`;
 
@@ -834,10 +845,15 @@
         ${kpi("Awaiting approval", sales.filter((s) => s.status === "pending").length, money(total(sales.filter((s) => s.status === "pending"), "amount")))}
       </div>` +
       card("Sales", table(`<th>Date</th>${isAdmin() ? "<th>Sold by</th>" : ""}<th>Client &amp; product</th><th class="num">Amount</th><th class="num">Commission</th><th>Status</th><th></th>`,
-        rows, "No sales recorded for this month."), `<div class="toolbar">${tools}</div>`);
+        rows, otherMonths.length
+          ? `No sales in ${monthLabel(period)}. Sales were recorded in:<div class="month-jump">${otherMonths.slice(0, 6).map(([m, n]) => `<button class="btn sm" data-act="month" data-id="${m}">${monthLabel(m + "-01")} (${n})</button>`).join("")}<button class="btn sm" data-act="allmonths">Show all months</button></div>`
+          : f.all ? "No sales recorded yet." : `No sales recorded in ${monthLabel(period)}.`), `<div class="toolbar">${tools}</div>`);
 
-    $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.value; route(); }));
+    $$("[data-filter]", el).forEach((s) => (s.onchange = () => { f[s.dataset.filter] = s.dataset.filter === "all" ? !!s.value : s.value; route(); }));
+    if (f.all) { $("#page-sub").textContent = TITLES.sales[1] + " · all months"; $("#month-wrap").classList.add("hidden"); }
     bindActions(el, {
+      month: (m) => { f.all = false; period = m + "-01"; $("#month").value = m; route(); },
+      allmonths: () => { f.all = true; route(); },
       new: () => saleForm(),
       edit: (id) => saleForm(sales.find((s) => s.id === id)),
       money: (id) => clientPayments(sales.find((s) => s.id === id)),
@@ -975,7 +991,10 @@
           const sale = await q(sb.from("sales").insert(d).select().single());
           if (received_now > 0) await q(sb.from("sale_receipts").insert({ sale_id: sale.id, amount: received_now, method: received_method, received_on: d.sale_date }));
         } else await q(sb.from("sales").update(d).eq("id", s.id));
-        toast(isNew ? (isAdmin() ? "Sale recorded" : "Sale submitted for approval") : "Sale updated"); reload();
+        const saleMonth = monthStart(d.sale_date || s.sale_date);
+        const moved = !VIEWS.sales.f?.all && saleMonth !== period;
+        if (moved) { period = saleMonth; $("#month").value = saleMonth.slice(0, 7); }
+        toast((isNew ? (isAdmin() ? "Sale recorded" : "Sale submitted for approval") : "Sale updated") + (moved ? ` · showing ${monthLabel(saleMonth)}` : "")); reload();
       },
       danger: isNew || !isAdmin() ? null : { label: "Delete sale", confirm: "Delete this sale?", onClick: async () => { await q(sb.from("sales").delete().eq("id", s.id)); toast("Deleted"); reload(); } },
     });

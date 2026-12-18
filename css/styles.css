@@ -582,3 +582,4 @@ body[data-view="chat"] #content { flex: 1; min-height: 0; width: 100%; }
 .mini-table td { padding: 5px 6px; border-top: 1px solid rgba(31,63,158,.12); vertical-align: middle; }
 .mini-table td.num { text-align: right; white-space: nowrap; font-weight: 600; }
 .mini-table .icon-btn { font-size: 12px; padding: 2px 6px; color: var(--red); }
+.month-jump { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
