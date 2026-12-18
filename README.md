@@ -48,6 +48,8 @@ The split is done on each month's **approved sales**:
 - If a partner makes the sale, there's no commission, so the company keeps the full 40%.
 - Partner percentages can be changed on the Staff page, but they can't add up to more than 100%.
 - **Payroll → Calculate payroll** creates one payment row per partner (their share) and one per sales assistant (their commission).
+- Once a payment is **marked paid** its amount is locked. To fix a mistake: **Edit → Mark as unpaid**, change it, and mark it paid again. Unpaid rows can be deleted.
+- Every payroll action (paid, unpaid, edited, bonus/deductions changed, deleted) alerts the **other admins**, and the person is told when they're paid or their payment is reopened.
 
 ## Database files
 
@@ -57,12 +59,13 @@ The split is done on each month's **approved sales**:
 4. `database/004_job_roles_admin_accounts.sql`: job roles; accounts created by admins are active straight away
 5. `database/005_push_notifications.sql`: phone push notifications (devices table, trigger that calls `send-push`)
 6. `database/006_profile_photos_live_alerts.sql`: profile photos (`avatars` bucket) and live in-app alerts
+7. `database/007_payroll_alerts.sql`: paid payments locked; every payroll action alerts the other admins
 
 Server functions (in `supabase/functions/`):
 - `send-push`: sends each new notification to the person's phones. Its keys are created on first use and kept in Supabase Vault.
 - `admin-users`: It creates, removes and restores logins and sets passwords, and only works for active admins.
 
-All six have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
+All seven have already been applied to the Supabase project. To set up a fresh project, run them in this order in the Supabase SQL Editor.
 
 **Add another admin** (SQL Editor):
 ```sql
@@ -99,4 +102,5 @@ insert into public.admin_emails (email) values ('ravindu@example.com');
 - `manifest.webmanifest`: lets phones install it as an app
 - `sw.js`: shows push notifications on the phone
 - `database/`: SQL files
+- `dev/`: test kit with fake sample data (`dev/serve-test.sh`, then open http://localhost:8093/test.html?role=admin). Not published.
 - `old-local-version/`: the first browser-only version (can be deleted)

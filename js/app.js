@@ -932,7 +932,7 @@
         `<th>Name</th><th class="num">Share / commission</th><th class="num">Bonus / deductions</th><th class="num">Net pay</th><th>Status</th><th></th>`,
         rows, "No payroll yet for this month. Click “Calculate payroll” to build it from approved sales.", foot),
         `<div class="toolbar">${pays.length ? `<button class="btn" data-act="csv">Export CSV</button>` : ""}<button class="btn primary" data-act="calc">${pays.length ? "Recalculate payroll" : "Calculate payroll"}</button></div>`) +
-      `<p class="muted">Payroll is calculated from <b>approved</b> sales in the month. Each partner gets their share of <b>all</b> approved sales. Each sales assistant gets their commission on their <b>own</b> sales, paid out of the company's part. Recalculating updates unpaid rows only. Rows marked <b>Paid</b> are locked, and so are their sales.</p>`;
+      `<p class="muted">Payroll is calculated from <b>approved</b> sales in the month. Each partner gets their share of <b>all</b> approved sales. Each sales assistant gets their commission on their <b>own</b> sales, paid out of the company's part. Recalculating updates unpaid rows only. Rows marked <b>Paid</b> are locked, and so are their sales: to fix one, open <b>Edit → Mark as unpaid</b>. Every payroll change is shown to the other admins, and staff are told when they're paid.</p>`;
 
     bindActions(el, {
       calc: async (_, btn) => {
@@ -962,28 +962,51 @@
         { name: "reference", label: "Bank / transfer reference", value: p.reference, required: true },
         { name: "notes", label: "Notes", type: "textarea", value: p.notes, full: true },
       ],
-      onSubmit: async (d) => { await q(sb.from("payments").update({ ...d, status: "paid" }).eq("id", p.id)); toast("Payment recorded"); route(); },
+      onSubmit: async (d) => { await q(sb.from("payments").update({ ...d, status: "paid" }).eq("id", p.id)); toast(`Payment recorded. ${who?.full_name || "They"} and the other admins have been told.`); route(); },
     });
   }
 
   function editPayment(p) {
+    const who = people[p.staff_id]?.full_name || "this person";
+    const earnedNote = p.pay_type === "share"
+      ? `Partner share: ${Number(p.share_percent)}% of ${money(p.sales_total)} company sales = <b>${money(p.share_amount)}</b>`
+      : `Commission from ${plural(p.sales_count, "approved sale")}: <b>${money(p.commission_total)}</b>`;
+
+    if (p.status === "paid") {
+      // Paid: amounts are locked. Only the payment details can change; to fix an amount, mark it unpaid first.
+      return openForm({
+        title: `Paid payment: ${who}`,
+        fields: [
+          { type: "note", html: `${earnedNote}<br>Net paid <b>${money(p.net_amount)}</b> for ${monthLabel(p.period)}.<br>The amount is locked because it's paid. To change it, use <b>Mark as unpaid</b>, edit it, then mark it paid again. The other admins and ${esc(who)} are told.` },
+          { name: "paid_on", label: "Paid on", type: "date", value: p.paid_on, required: true },
+          { name: "reference", label: "Bank / transfer reference", value: p.reference, required: true },
+          { name: "notes", label: "Notes (shown on payslip)", type: "textarea", value: p.notes, full: true },
+        ],
+        onSubmit: async (d) => {
+          await q(sb.from("payments").update(d).eq("id", p.id));
+          toast("Payment details saved. The other admins have been told."); route();
+        },
+        danger: { label: "Mark as unpaid",
+          confirm: `Mark ${who}'s ${monthLabel(p.period)} payment (${money(p.net_amount)}) as unpaid?\n\nUse this only if the payment was recorded by mistake. ${who} and the other admins will be told.`,
+          onClick: async () => { await q(sb.from("payments").update({ status: "pending" }).eq("id", p.id)); toast("Marked as unpaid. Everyone involved has been told."); route(); } },
+      });
+    }
+
     openForm({
-      title: `Edit payment: ${people[p.staff_id]?.full_name || ""}`,
+      title: `Edit payment: ${who}`,
       fields: [
-        { type: "note", html: p.pay_type === "share"
-          ? `Partner share: ${Number(p.share_percent)}% of ${money(p.sales_total)} company sales = <b>${money(p.share_amount)}</b>`
-          : `Commission from ${p.sales_count} approved sales: <b>${money(p.commission_total)}</b>` },
+        { type: "note", html: earnedNote },
         { name: "bonus", label: "Bonus", type: "number", value: p.bonus, min: 0, step: "0.01" },
         { name: "deductions", label: "Deductions / advances", type: "number", value: p.deductions, min: 0, step: "0.01" },
-        { name: "status", label: "Status", type: "select", value: p.status, options: Object.entries(PAY_STATUS).map(([v, [l]]) => [v, l]) },
-        { name: "reference", label: "Bank reference", value: p.reference },
         { name: "notes", label: "Notes (shown on payslip)", type: "textarea", value: p.notes, full: true },
+        { type: "note", html: "The other admins are told about changes to the bonus or deductions." },
       ],
       onSubmit: async (d) => {
         d.bonus = d.bonus ?? 0; d.deductions = d.deductions ?? 0;
         await q(sb.from("payments").update(d).eq("id", p.id)); toast("Payment updated"); route();
       },
-      danger: p.status === "pending" ? { label: "Remove", confirm: "Remove this payroll row?", onClick: async () => { await q(sb.from("payments").delete().eq("id", p.id)); toast("Removed"); route(); } } : null,
+      danger: { label: "Delete", confirm: `Delete ${who}'s ${monthLabel(p.period)} payroll row?\n\nIt comes back if you recalculate payroll. The other admins will be told.`,
+        onClick: async () => { await q(sb.from("payments").delete().eq("id", p.id)); toast("Payroll row deleted. The other admins have been told."); route(); } },
     });
   }
 
